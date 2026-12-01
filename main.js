@@ -1,12 +1,14 @@
 (() => {
   "use strict";
 
-  // ---- The night sky: the ASCII tower, with its sky continued across the whole page ----
+  // ---- The night sky: the ASCII tower on one seamless sky across the page ----
   // Everything is drawn on one canvas behind the page (greyscale anti-aliasing, so
-  // tiny shade characters don't get ClearType's coloured fringes). The art sits in
-  // #art-slot; to its left and right each row's sky carries on in the art's own
-  // edge colour with extra stars, the art's edges (and the bottom of the tower)
-  // dissolve into that sky, and the whole canvas fades into the page going down.
+  // tiny shade characters don't get ClearType's coloured fringes). The sky itself is
+  // a single smooth field: the navy of the file's sky cells, a soft glow around the
+  // tower, extra stars. On top of it go the art's non-sky characters (the tower,
+  // its lights, the stars in the file), placed in #art-slot. Near the art's edges
+  // and at the foot of the tower they dissolve into the sky, and the whole canvas
+  // fades into the page going down. There is no edge anywhere to give the art away.
   const art = window.ART;
   const sky = document.getElementById("sky");
   const slot = document.getElementById("art-slot");
@@ -16,42 +18,73 @@
     const rows = art.rows.length, cols = art.cols;
     const LINE = 1.2, ADV = 0.6;          // line height and glyph advance, in em
     const RED = "#ff4a3d";
-    const FEATHER_X = 40, FEATHER_Y = 48; // columns / rows over which the art blends into the sky
+    const FEATHER_X = 36, FEATHER_Y = 22; // columns / rows over which the art dissolves
     const smooth = (v) => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
     let colours = null;                   // one RGBA per character, from art-colors.png
-    let leftEdge = [], rightEdge = [];    // average sky colour at each row's left/right edge
+    let skyTop, skyBottom, towerX, towerY; // sky colours and the tower's centre (in cells)
+    let spans = [];                        // per row, the tower's left/right extent (in cells)
 
     const hash = (x, y) => {
       let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
       h = Math.imul(h ^ (h >>> 13), 1274126177);
       return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
     };
+    const lumAt = (i) => 0.2126 * colours[i] + 0.7152 * colours[i + 1] + 0.0722 * colours[i + 2];
+    // Sky cells: full blocks and the dark ▓ halo the converter left around the tower,
+    // except inside the tower's outline, where dark cells are its steel and centre pole.
+    const inTower = (x, y) => spans[y] && x >= spans[y][0] && x <= spans[y][1];
+    // Inside the outline, plain bluish cells are still sky; dark steel is black or brown.
+    const bluish = (i) => colours[i + 2] > colours[i] + 8 && lumAt(i) < 60;
+    const isSky = (ch, i, x, y) =>
+      (ch === "█" || (ch === "▓" && lumAt(i) < 70)) && (!inTower(x, y) || bluish(i));
 
-    const edgeColours = () => {
-      const avg = (y, x0, x1, fallback) => {
-        let r = 0, g = 0, b = 0, n = 0;
-        for (let x = x0; x < x1; x++) {
-          if (art.rows[y][x] !== "█") continue;
-          const i = (y * cols + x) * 4;
-          r += colours[i]; g += colours[i + 1]; b += colours[i + 2]; n++;
+    const analyse = () => {
+      const median = (list) => [0, 1, 2].map((j) => list.map((c) => c[j]).sort((a, b) => a - b)[list.length >> 1]);
+      const band = (y0, y1) => {
+        const out = [];
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < cols; x++) {
+            const i = (y * cols + x) * 4;
+            if (art.rows[y][x] === "█") out.push([colours[i], colours[i + 1], colours[i + 2]]);
+          }
         }
-        return n ? [r / n, g / n, b / n] : fallback;
+        return out.length ? median(out) : [10, 14, 28];
       };
-      let l = [8, 12, 24], r = [8, 12, 24];
+      skyTop = band(0, Math.min(rows, 20));
+      skyBottom = band(Math.max(0, rows - 20), rows);
+      let sx = 0, sy = 0, n = 0;
       for (let y = 0; y < rows; y++) {
-        l = avg(y, 0, 12, l);
-        r = avg(y, cols - 12, cols, r);
-        leftEdge.push(l);
-        rightEdge.push(r);
+        for (let x = 0; x < cols; x++) {
+          if (lumAt((y * cols + x) * 4) > 110) { sx += x; sy += y; n++; }
+        }
       }
+      towerX = n ? sx / n : cols / 2;
+      towerY = n ? sy / n : rows / 2;
+      // The tower's outline per row: lit steel near the tower's centre line.
+      spans = [];
+      for (let y = 0; y < rows; y++) {
+        let lo = Infinity, hi = -Infinity;
+        for (let x = Math.max(0, Math.floor(towerX - 26)); x < Math.min(cols, towerX + 26); x++) {
+          if (lumAt((y * cols + x) * 4) > 55) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+        }
+        spans.push(hi >= lo ? [lo, hi] : null);
+      }
+      // Fill short gaps (dark platforms) from the rows just above and below.
+      spans = spans.map((_, y) => {
+        let lo = Infinity, hi = -Infinity;
+        for (let k = -3; k <= 3; k++) {
+          const s2 = spans[y + k];
+          if (s2) { lo = Math.min(lo, s2[0]); hi = Math.max(hi, s2[1]); }
+        }
+        return hi >= lo ? [lo, hi] : null;
+      });
     };
-    const css = (c, k = 1) => `rgb(${Math.round(c[0] * k)},${Math.round(c[1] * k)},${Math.round(c[2] * k)})`;
 
     const draw = () => {
       if (!colours) return;
       const mobile = window.innerWidth <= 820;
       const maxH = window.innerHeight * (mobile ? 0.55 : 0.94);
-      const maxW = window.innerWidth * (mobile ? 0.92 : 0.55);
+      const maxW = window.innerWidth * (mobile ? 0.96 : 0.6);
       const fs = Math.max(2, Math.min(maxH / (rows * LINE), maxW / (cols * ADV)));
       const cw = fs * ADV, lh = fs * LINE;
       const dpr = Math.min(window.devicePixelRatio || 1, 3);
@@ -80,92 +113,75 @@
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
+
+      // 1. The sky field: the file's navy from top to bottom, plus a glow around the tower.
+      const gx0 = (ox + towerX) * cw, gy0 = (oy + towerY) * lh;
+      const R = Math.max(W, H) * (mobile ? 0.55 : 0.5);
+      const GLOW = [16, 22, 42], GLOW_A = 0.55;
+      const skyAt = (px, py) => {
+        const t = Math.min(1, Math.max(0, py / H));
+        const k = GLOW_A * Math.max(0, 1 - Math.hypot(px - gx0, py - gy0) / R);
+        return [0, 1, 2].map((j) => skyTop[j] + (skyBottom[j] - skyTop[j]) * t + GLOW[j] * k);
+      };
+      const vg = ctx.createLinearGradient(0, 0, 0, H);
+      vg.addColorStop(0, `rgb(${skyTop.join(",")})`);
+      vg.addColorStop(1, `rgb(${skyBottom.join(",")})`);
+      ctx.fillStyle = vg;
+      ctx.fillRect(0, 0, W, H);
+      const rg = ctx.createRadialGradient(gx0, gy0, 0, gx0, gy0, R);
+      rg.addColorStop(0, `rgba(${GLOW.join(",")},${GLOW_A})`);
+      rg.addColorStop(1, `rgba(${GLOW.join(",")},0)`);
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = "source-over";
+
       ctx.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`;
       ctx.textBaseline = "middle";
 
-
-
-      const artL = ox * cw, artR = (ox + cols) * cw;
-      const lights = [];
-
+      // 2. Extra stars outside the art, mostly faint.
       for (let gy = 0; gy < GH; gy++) {
-        const ay = gy - oy;                                    // row inside the art
-        const cy = gy * lh + lh / 2;
-        const top = gy * lh, hgt = lh + 0.5;            // full cell, no gaps between rows
-        const inArt = ay >= 0 && ay < rows;
-
-        // Sky on either side of the art (or across the full width above/below it),
-        // a touch darker towards the edges of the screen.
-        // Below the art the sky keeps the colour of the art's last row (no jump).
-        const er = ay < 0 ? 0 : Math.min(ay, rows - 1);
-        const lc = leftEdge[er], rc = rightEdge[er];
-        // Darken gently with distance from the art, measured in pixels, so a narrow
-        // strip at the screen edge doesn't turn into a dark band.
-        const kl = 1 - 0.3 * Math.min(1, artL / 700), kr = 1 - 0.3 * Math.min(1, (W - artR) / 700);
-        const gl = ctx.createLinearGradient(0, 0, Math.max(1, artL), 0);
-        gl.addColorStop(0, css(lc, kl)); gl.addColorStop(1, css(lc));
-        const gr = ctx.createLinearGradient(artR, 0, W, 0);
-        gr.addColorStop(0, css(rc)); gr.addColorStop(1, css(rc, kr));
-        if (inArt) {
-          ctx.fillStyle = gl; ctx.fillRect(0, top, artL, hgt);
-          ctx.fillStyle = gr; ctx.fillRect(artR, top, W - artR, hgt);
-        } else {
-          const full = ctx.createLinearGradient(0, 0, W, 0);
-          full.addColorStop(0, css(lc, kl)); full.addColorStop(Math.max(0, artL / W), css(lc));
-          full.addColorStop(Math.min(1, artR / W), css(rc)); full.addColorStop(1, css(rc, kr));
-          ctx.fillStyle = full; ctx.fillRect(0, top, W, hgt);
-        }
-
-        // A few extra stars in the extended sky, mostly faint.
+        const inRows = gy >= oy && gy < oy + rows;
         for (let gx = 0; gx < GW; gx++) {
-          if (inArt && gx >= ox && gx < ox + cols) continue;
+          if (inRows && gx >= ox && gx < ox + cols) continue;
           if (hash(gx, gy) > 0.0032) continue;
           const tw = hash(gy, gx);
           const glyph = tw < 0.7 ? "░" : tw < 0.93 ? "▒" : "▓";
           const k = 0.5 + hash(gx + 7, gy) * 0.5;
           ctx.fillStyle = `rgb(${Math.round(150 * k)},${Math.round(185 * k)},${Math.round(235 * k)})`;
-          ctx.fillText(glyph, gx * cw, cy);
+          ctx.fillText(glyph, gx * cw, gy * lh + lh / 2);
         }
+      }
 
-        // The art itself, inside the slot.
-        if (!inArt) continue;
+      // 3. The art's own characters (not its sky), dissolving into the sky near its edges.
+      const lights = [];
+      for (let ay = 0; ay < rows; ay++) {
         const row = art.rows[ay];
-        // How much of the art's own colour to keep: fades out towards its left, right
-        // and bottom edges, so the sky and the tower dissolve into the surrounding sky.
+        const py = (oy + ay) * lh + lh / 2;
         const vKeep = smooth((rows - 1 - ay) / FEATHER_Y);
         for (let x = 0; x < cols; x++) {
           const ch = row[x];
           const i = (ay * cols + x) * 4;
-          const t = x / (cols - 1);
-          const base = [lc[0] + (rc[0] - lc[0]) * t, lc[1] + (rc[1] - lc[1]) * t, lc[2] + (rc[2] - lc[2]) * t];
-          const hKeep = smooth(Math.min(x, cols - 1 - x) / FEATHER_X);
-          const keep = hKeep * vKeep;
+          if (isSky(ch, i, x, ay)) continue;
+          const keep = smooth(Math.min(x, cols - 1 - x) / FEATHER_X) * vKeep;
+          if (keep <= 0.02) continue;
+          const px = (ox + x) * cw;
+          const base = skyAt(px, py);
           const c = [0, 1, 2].map((j) => Math.round(base[j] + (colours[i + j] - base[j]) * keep));
           const rgb = `rgb(${c[0]},${c[1]},${c[2]})`;
-          if (ch === " ") { lights.push([ox + x, gy, rgb]); continue; }
-          // Plain sky is filled as a solid cell so it matches the extended sky exactly.
-          // Dark shaded cells (the soft halo in the file) get the same treatment at a
-          // slightly lower brightness, so the halo stays but without a jagged edge.
-          const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-          if (ch === "█") {
-            ctx.fillStyle = rgb;
-            ctx.fillRect((ox + x) * cw, top, cw + 0.5, hgt);
-          } else if (ch === "▓" && lum < 70) {
-            ctx.fillStyle = `rgb(${Math.round(c[0] * 0.9)},${Math.round(c[1] * 0.9)},${Math.round(c[2] * 0.9)})`;
-            ctx.fillRect((ox + x) * cw, top, cw + 0.5, hgt);
-          } else {
-            ctx.fillStyle = rgb;
-            ctx.fillText(ch, (ox + x) * cw, cy);
-          }
+          if (ch === " ") { lights.push([px, py, rgb]); continue; }
+          ctx.fillStyle = rgb;
+          if (ch === "█") ctx.fillRect(px, py - lh / 2, cw + 0.5, lh + 0.5);   // solid steel / pole
+          else ctx.fillText(ch, px, py);
         }
       }
 
-      // Blank cells are the brightest spots in the photo: the aviation lights.
+      // 4. Blank cells are the brightest spots in the photo: the aviation lights.
       ctx.shadowColor = RED;
       ctx.shadowBlur = fs * 2.5;
-      for (const [x, y, rgb] of lights) {
+      for (const [px, py, rgb] of lights) {
         ctx.fillStyle = rgb;
-        ctx.fillText("█", x * cw, y * lh + lh / 2);
+        ctx.fillText("█", px, py);
       }
       ctx.shadowBlur = 0;
     };
@@ -175,7 +191,7 @@
       ? document.fonts.load('12px "JetBrains Mono"', "░▒▓█").catch(() => {})
       : Promise.resolve();
     const imgReady = new Promise((res) => { img.onload = res; img.onerror = res; });
-    img.src = "art-colors.png?v=1";
+    img.src = "art-colors.png?v=2";
     Promise.all([fontReady, imgReady]).then(() => {
       if (!img.naturalWidth) return;
       const off = document.createElement("canvas");
@@ -183,7 +199,7 @@
       const octx = off.getContext("2d");
       octx.drawImage(img, 0, 0);
       colours = octx.getImageData(0, 0, cols, rows).data;
-      edgeColours();
+      analyse();
       draw();
     });
     let t = 0;
@@ -194,17 +210,15 @@
   // "Axel0n" is drawn in Satoshi Black on a hidden canvas, sampled on a character
   // grid and turned into the same shade characters as the tower (░▒▓█). Painted
   // white at the top fading to the tower's red at the bottom, with the 0 lit red
-  // like its beacons, and a highlight that sweeps across every few seconds.
+  // like its beacons, with a slash through the 0.
   const nameCanvas = document.getElementById("name-art");
   const nameEl = nameCanvas && nameCanvas.parentElement;
   if (nameCanvas && nameEl) {
     const TEXT = "Axel0n", ZERO_AT = 4;
     const SHADES = [" ", "░", "▒", "▓", "█"];
     const COLS = 96;                       // grid width of the whole word
-    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const nctx = nameCanvas.getContext("2d");
     let grid = null;                       // { cols, rows, cells: [{ x, y, ch, zero }] }
-    let sweep = -1, raf = 0;
 
     const sample = () => {
       // Rasterise big, then measure ink per grid cell (cells are twice as tall as wide).
@@ -222,6 +236,18 @@
       g.fillStyle = "#fff";
       g.textBaseline = "alphabetic";
       g.fillText(TEXT, 4, asc + 4);
+      // A slash through the 0, like a programmer's zero.
+      const z = g.measureText("0");
+      const zh = z.actualBoundingBoxAscent;
+      const zcx = 4 + (x0 + x1) / 2, zcy = asc + 4 - zh / 2;
+      const dx = (x1 - x0) * 0.2, dy = zh * 0.33;
+      g.strokeStyle = "#fff";
+      g.lineWidth = PX * 0.085;
+      g.lineCap = "round";
+      g.beginPath();
+      g.moveTo(zcx - dx, zcy + dy);
+      g.lineTo(zcx + dx, zcy - dy);
+      g.stroke();
       const data = g.getImageData(0, 0, c.width, c.height).data;
 
       const cell = c.width / COLS, cellH = cell * 2;
@@ -265,33 +291,12 @@
       for (const { x, y, ch, zero } of grid.cells) {
         const t = y / Math.max(1, grid.rows - 1);
         // white like the tower's steel, a little dimmer towards the bottom
-        let r = 244 - t * 40, g = 241 - t * 42, b = 233 - t * 44;
-        if (zero) { r = 255; g = 70 + (1 - t) * 30; b = 58 + (1 - t) * 20; }
-        // the sweeping highlight
-        if (sweep >= 0) {
-          const d = Math.abs(x - y * 0.6 - sweep);
-          const k = Math.max(0, 1 - d / 7) * 0.9;
-          r += (255 - r) * k; g += (255 - g) * k; b += (255 - b) * k;
-        }
+        const r = zero ? 255 : 244 - t * 40, g = zero ? 70 + (1 - t) * 30 : 241 - t * 42, b = zero ? 58 + (1 - t) * 20 : 233 - t * 44;
         nctx.fillStyle = `rgb(${r | 0},${g | 0},${b | 0})`;
         if (zero) { nctx.shadowColor = "#ff4a3d"; nctx.shadowBlur = fs * 1.2; } else nctx.shadowBlur = 0;
         nctx.fillText(ch, x * cw, y * lh + lh / 2);
       }
       nctx.shadowBlur = 0;
-    };
-
-    const runSweep = () => {
-      if (reduce || document.hidden) return;
-      const start = performance.now(), dur = 1600, from = -16, to = COLS + 16;
-      const step = (now) => {
-        const p = Math.min(1, (now - start) / dur);
-        sweep = from + (to - from) * p;
-        paint();
-        if (p < 1) raf = requestAnimationFrame(step);
-        else { sweep = -1; paint(); }
-      };
-      cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(step);
     };
 
     const fontsReady = document.fonts
@@ -304,9 +309,6 @@
       sample();
       paint();
       nameEl.classList.add("drawn");
-      setTimeout(runSweep, 900);
-      setInterval(runSweep, 7000);
-      nameEl.addEventListener("pointerenter", runSweep);
       let rt = 0;
       window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(paint, 100); });
     });
