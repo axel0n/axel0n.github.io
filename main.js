@@ -5,8 +5,8 @@
   // Everything is drawn on one canvas behind the page (greyscale anti-aliasing, so
   // tiny shade characters don't get ClearType's coloured fringes). The art sits in
   // #art-slot; to its left and right each row's sky carries on in the art's own
-  // edge colour with extra stars, the tower's lattice continues below the art, and
-  // the whole canvas fades into the page background on the way down.
+  // edge colour with extra stars, the art's edges (and the bottom of the tower)
+  // dissolve into that sky, and the whole canvas fades into the page going down.
   const art = window.ART;
   const sky = document.getElementById("sky");
   const slot = document.getElementById("art-slot");
@@ -16,8 +16,7 @@
     const rows = art.rows.length, cols = art.cols;
     const LINE = 1.2, ADV = 0.6;          // line height and glyph advance, in em
     const RED = "#ff4a3d";
-    const LOOP = 28;                      // bottom rows of the art repeated to extend the tower
-    const FEATHER_X = 40, FEATHER_Y = 30; // columns / rows over which the art blends into the sky
+    const FEATHER_X = 40, FEATHER_Y = 48; // columns / rows over which the art blends into the sky
     const smooth = (v) => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
     let colours = null;                   // one RGBA per character, from art-colors.png
     let leftEdge = [], rightEdge = [];    // average sky colour at each row's left/right edge
@@ -91,7 +90,6 @@
 
       for (let gy = 0; gy < GH; gy++) {
         const ay = gy - oy;                                    // row inside the art
-        const src = ay < 0 ? 0 : ay < rows ? ay : rows - LOOP + ((ay - rows) % LOOP);
         const cy = gy * lh + lh / 2;
         const top = gy * lh, hgt = lh + 0.5;            // full cell, no gaps between rows
         const inArt = ay >= 0 && ay < rows;
@@ -129,25 +127,22 @@
           ctx.fillText(glyph, gx * cw, cy);
         }
 
-        // The art itself (inside the slot), or the tower carrying on below it.
-        if (ay < 0) continue;
-        const row = art.rows[src];
+        // The art itself, inside the slot.
+        if (!inArt) continue;
+        const row = art.rows[ay];
         // How much of the art's own colour to keep: fades out towards its left, right
-        // and bottom edges so it blends into the surrounding sky instead of ending.
-        const vKeep = inArt ? smooth((rows - 1 - ay) / FEATHER_Y) : 0;
+        // and bottom edges, so the sky and the tower dissolve into the surrounding sky.
+        const vKeep = smooth((rows - 1 - ay) / FEATHER_Y);
         for (let x = 0; x < cols; x++) {
           const ch = row[x];
-          if (!inArt && ch === "█") continue;                     // below the art: only the tower
-          if (!inArt && Math.abs(x - cols * 0.5) > cols * 0.2) continue; // and not stray stars
-          const i = (src * cols + x) * 4;
+          const i = (ay * cols + x) * 4;
           const t = x / (cols - 1);
           const base = [lc[0] + (rc[0] - lc[0]) * t, lc[1] + (rc[1] - lc[1]) * t, lc[2] + (rc[2] - lc[2]) * t];
           const hKeep = smooth(Math.min(x, cols - 1 - x) / FEATHER_X);
-          // Plain sky blends horizontally and at the bottom; the tower only at the sides.
-          const keep = ch === "█" ? hKeep * vKeep : hKeep;
+          const keep = hKeep * vKeep;
           const c = [0, 1, 2].map((j) => Math.round(base[j] + (colours[i + j] - base[j]) * keep));
           const rgb = `rgb(${c[0]},${c[1]},${c[2]})`;
-          if (ch === " ") { if (inArt) lights.push([ox + x, gy, rgb]); continue; }
+          if (ch === " ") { lights.push([ox + x, gy, rgb]); continue; }
           // Plain sky is filled as a solid cell so it matches the extended sky exactly.
           // Dark shaded cells (the soft halo in the file) get the same treatment at a
           // slightly lower brightness, so the halo stays but without a jagged edge.
@@ -193,6 +188,128 @@
     });
     let t = 0;
     window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(draw, 100); });
+  }
+
+  // ---- The name, as block-shade ASCII ----
+  // "Axel0n" is drawn in Satoshi Black on a hidden canvas, sampled on a character
+  // grid and turned into the same shade characters as the tower (░▒▓█). Painted
+  // white at the top fading to the tower's red at the bottom, with the 0 lit red
+  // like its beacons, and a highlight that sweeps across every few seconds.
+  const nameCanvas = document.getElementById("name-art");
+  const nameEl = nameCanvas && nameCanvas.parentElement;
+  if (nameCanvas && nameEl) {
+    const TEXT = "Axel0n", ZERO_AT = 4;
+    const SHADES = [" ", "░", "▒", "▓", "█"];
+    const COLS = 96;                       // grid width of the whole word
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const nctx = nameCanvas.getContext("2d");
+    let grid = null;                       // { cols, rows, cells: [{ x, y, ch, zero }] }
+    let sweep = -1, raf = 0;
+
+    const sample = () => {
+      // Rasterise big, then measure ink per grid cell (cells are twice as tall as wide).
+      const PX = 240;
+      const c = document.createElement("canvas");
+      const g = c.getContext("2d");
+      g.font = `900 ${PX}px Satoshi, sans-serif`;
+      const wAll = Math.ceil(g.measureText(TEXT).width);
+      const x0 = g.measureText(TEXT.slice(0, ZERO_AT)).width;
+      const x1 = g.measureText(TEXT.slice(0, ZERO_AT + 1)).width;
+      const m = g.measureText(TEXT);
+      const asc = Math.ceil(m.actualBoundingBoxAscent), desc = Math.ceil(m.actualBoundingBoxDescent);
+      c.width = wAll + 8; c.height = asc + desc + 8;
+      g.font = `900 ${PX}px Satoshi, sans-serif`;
+      g.fillStyle = "#fff";
+      g.textBaseline = "alphabetic";
+      g.fillText(TEXT, 4, asc + 4);
+      const data = g.getImageData(0, 0, c.width, c.height).data;
+
+      const cell = c.width / COLS, cellH = cell * 2;
+      const rowsN = Math.ceil(c.height / cellH);
+      const cells = [];
+      for (let y = 0; y < rowsN; y++) {
+        for (let x = 0; x < COLS; x++) {
+          let ink = 0, n = 0;
+          for (let py = Math.floor(y * cellH); py < Math.min(c.height, (y + 1) * cellH); py += 2) {
+            for (let px = Math.floor(x * cell); px < Math.min(c.width, (x + 1) * cell); px += 2) {
+              ink += data[(py * c.width + px) * 4 + 3]; n++;
+            }
+          }
+          const v = n ? ink / n / 255 : 0;
+          const level = v > 0.82 ? 4 : v > 0.55 ? 3 : v > 0.3 ? 2 : v > 0.1 ? 1 : 0;
+          if (!level) continue;
+          const cx = (x + 0.5) * cell - 4;
+          cells.push({ x, y, ch: SHADES[level], zero: cx >= x0 && cx < x1 });
+        }
+      }
+      grid = { cols: COLS, rows: rowsN, cells };
+    };
+
+    const paint = () => {
+      if (!grid) return;
+      const maxW = Math.min(nameEl.parentElement.clientWidth, 560);
+      const fs = maxW / (grid.cols * 0.6);
+      const cw = fs * 0.6, lh = fs * 1.2;
+      const dpr = Math.min(window.devicePixelRatio || 1, 3);
+      const w = grid.cols * cw, h = grid.rows * lh;
+      if (nameCanvas.width !== Math.round(w * dpr)) {
+        nameCanvas.style.width = `${w}px`;
+        nameCanvas.style.height = `${h}px`;
+        nameCanvas.width = Math.round(w * dpr);
+        nameCanvas.height = Math.round(h * dpr);
+      }
+      nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      nctx.clearRect(0, 0, w, h);
+      nctx.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`;
+      nctx.textBaseline = "middle";
+      for (const { x, y, ch, zero } of grid.cells) {
+        const t = y / Math.max(1, grid.rows - 1);
+        // white like the tower's steel, a little dimmer towards the bottom
+        let r = 244 - t * 40, g = 241 - t * 42, b = 233 - t * 44;
+        if (zero) { r = 255; g = 70 + (1 - t) * 30; b = 58 + (1 - t) * 20; }
+        // the sweeping highlight
+        if (sweep >= 0) {
+          const d = Math.abs(x - y * 0.6 - sweep);
+          const k = Math.max(0, 1 - d / 7) * 0.9;
+          r += (255 - r) * k; g += (255 - g) * k; b += (255 - b) * k;
+        }
+        nctx.fillStyle = `rgb(${r | 0},${g | 0},${b | 0})`;
+        if (zero) { nctx.shadowColor = "#ff4a3d"; nctx.shadowBlur = fs * 1.2; } else nctx.shadowBlur = 0;
+        nctx.fillText(ch, x * cw, y * lh + lh / 2);
+      }
+      nctx.shadowBlur = 0;
+    };
+
+    const runSweep = () => {
+      if (reduce || document.hidden) return;
+      const start = performance.now(), dur = 1600, from = -16, to = COLS + 16;
+      const step = (now) => {
+        const p = Math.min(1, (now - start) / dur);
+        sweep = from + (to - from) * p;
+        paint();
+        if (p < 1) raf = requestAnimationFrame(step);
+        else { sweep = -1; paint(); }
+      };
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(step);
+    };
+
+    const fontsReady = document.fonts
+      ? Promise.all([
+          document.fonts.load("900 100px Satoshi"),
+          document.fonts.load('12px "JetBrains Mono"', "░▒▓█"),
+        ]).catch(() => {})
+      : Promise.resolve();
+    fontsReady.then(() => {
+      sample();
+      paint();
+      nameEl.classList.add("drawn");
+      setTimeout(runSweep, 900);
+      setInterval(runSweep, 7000);
+      nameEl.addEventListener("pointerenter", runSweep);
+      let rt = 0;
+      window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(paint, 100); });
+    });
   }
 
   // ---- copy buttons ----
