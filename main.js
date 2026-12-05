@@ -1,6 +1,15 @@
 (() => {
   "use strict";
 
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // Aviation obstruction lights: all in sync, a flash about every 1.8 s, dark in between.
+  const beacon = (now) => {
+    if (still) return 1;
+    const p = (now % 1800) / 1800;
+    const on = p < 0.06 ? p / 0.06 : p < 0.38 ? 1 : p < 0.55 ? 1 - (p - 0.38) / 0.17 : 0;
+    return on * on * (3 - 2 * on);
+  };
+
   // ---- The night sky: the ASCII tower on one seamless sky across the page ----
   // Everything is drawn on one canvas behind the page (greyscale anti-aliasing, so
   // tiny shade characters don't get ClearType's coloured fringes). The sky itself is
@@ -15,6 +24,16 @@
   const hero = document.querySelector(".hero");
   if (art && sky && slot && hero) {
     const ctx = sky.getContext("2d");
+    // The lights pulse on their own canvas above the sky, so the sky is drawn only once.
+    const glow = document.createElement("canvas");
+    glow.className = "sky";
+    glow.setAttribute("aria-hidden", "true");
+    sky.after(glow);
+    const gctx = glow.getContext("2d");
+    let lit = [], halo = [], litFs = 0, litDpr = 1, litW = 0, litH = 0, litCw = 0, litLh = 0, litOx = 0, litOy = 0;
+    const HALO_R = 18;
+    let meteors = [], nextMeteor = 0;
+    const TRAIL = "█▓▓▓▒▒▒▒▒░░░░░░░░░";                    // cells around a light whose red cast comes from it
     const rows = art.rows.length, cols = art.cols;
     const LINE = 1.2, ADV = 0.6;          // line height and glyph advance, in em
     const RED = "#ff4a3d";
@@ -110,6 +129,9 @@
       const mask = `linear-gradient(to bottom, #000 ${fadeFrom}px, transparent ${H}px)`;
       sky.style.webkitMaskImage = mask;
       sky.style.maskImage = mask;
+      glow.style.cssText = sky.style.cssText;
+      glow.width = sky.width;
+      glow.height = sky.height;
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, W, H);
@@ -155,6 +177,9 @@
 
       // 3. The art's own characters (not its sky), dissolving into the sky near its edges.
       const lights = [];
+      halo = [];
+      const bulbs = [];
+      for (let ay = 0; ay < rows; ay++) for (let x = 0; x < cols; x++) if (art.rows[ay][x] === " ") bulbs.push([x, ay]);
       for (let ay = 0; ay < rows; ay++) {
         const row = art.rows[ay];
         const py = (oy + ay) * lh + lh / 2;
@@ -169,21 +194,101 @@
           const base = skyAt(px, py);
           const c = [0, 1, 2].map((j) => Math.round(base[j] + (colours[i + j] - base[j]) * keep));
           const rgb = `rgb(${c[0]},${c[1]},${c[2]})`;
-          if (ch === " ") { lights.push([px, py, rgb]); continue; }
-          ctx.fillStyle = rgb;
+          if (ch === " ") { lights.push([px, py]); continue; }
+          // The photo's red glow around each light: the sky gets it with the red taken
+          // out, and the overlay puts it back while the light is on (see pulse).
+          let d = Infinity;
+          for (const [bx, by] of bulbs) d = Math.min(d, Math.hypot(x - bx, (ay - by) * 2));
+          const w = smooth((1 - d / HALO_R) * 2.5), red = c[0] - c[1];
+          if (w > 0 && red > 12) {
+            halo.push([px, py, ch, rgb]);
+            const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            // dim purple cells are red glow over the navy sky: fade them to the sky.
+            // Anything else is steel (the crown, the lattice): keep it, minus the red cast.
+            if (lum < 120 && c[2] > c[1] + 8) for (let j = 0; j < 3; j++) c[j] = Math.round(c[j] + (base[j] - c[j]) * w);
+            else { const g = [lum * 1.04, lum, lum * 0.97]; for (let j = 0; j < 3; j++) c[j] = Math.round(c[j] + (g[j] - c[j]) * w); }
+          }
+          ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
           if (ch === "█") ctx.fillRect(px, py - lh / 2, cw + 0.5, lh + 0.5);   // solid steel / pole
           else ctx.fillText(ch, px, py);
         }
       }
 
       // 4. Blank cells are the brightest spots in the photo: the aviation lights.
-      ctx.shadowColor = RED;
-      ctx.shadowBlur = fs * 2.5;
-      for (const [px, py, rgb] of lights) {
-        ctx.fillStyle = rgb;
-        ctx.fillText("█", px, py);
+      // The sky gets them as dark unlit bulbs; the overlay flashes them red (see pulse).
+      ctx.fillStyle = "rgb(58,16,14)";
+      for (const [px, py] of lights) ctx.fillText("█", px, py);
+      lit = lights; litFs = fs; litDpr = dpr; litW = W; litH = H; litCw = cw; litLh = lh; litOx = ox; litOy = oy;
+    };
+
+    const pulse = (now) => {
+      // only while the hero is on screen
+      if (lit.length && window.scrollY < hero.offsetHeight) {
+        const k = beacon(now);
+        gctx.setTransform(litDpr, 0, 0, litDpr, 0, 0);
+        gctx.clearRect(0, 0, litW, litH);
+        gctx.textBaseline = "middle";
+        gctx.globalAlpha = 1;
+
+        // Now and then a meteor: an ASCII streak across the upper sky.
+        if (!nextMeteor) nextMeteor = now + 2500 + Math.random() * 3000;
+        if (now > nextMeteor) {
+          nextMeteor = now + 4000 + Math.random() * 8000;
+          const side = Math.random() < 0.5 ? -1 : 1;           // falling left or right
+          const ang = (20 + Math.random() * 20) * Math.PI / 180;
+          meteors.push({
+            x: litW * (side < 0 ? 0.35 + Math.random() * 0.6 : 0.05 + Math.random() * 0.6),
+            y: window.innerHeight * (0.03 + Math.random() * 0.3),
+            dx: side * Math.cos(ang), dy: Math.sin(ang),
+            v: litW * (0.35 + Math.random() * 0.25) / 1000, // px per ms
+            life: 700 + Math.random() * 500, t0: now,
+          });
+        }
+        if (meteors.length) {
+          const mfs = Math.max(6, litFs * 1.5);
+          gctx.font = `${mfs}px "JetBrains Mono", ui-monospace, monospace`;
+          const step = mfs * 0.6;
+          gctx.shadowColor = "#cfe0ff";
+          meteors = meteors.filter((m) => {
+            const age = (now - m.t0) / m.life;
+            if (age >= 1) return false;
+            const a = Math.sin(Math.PI * age);                   // fade in, fade out
+            const hx = m.x + m.dx * m.v * (now - m.t0), hy = m.y + m.dy * m.v * (now - m.t0);
+            for (let i = TRAIL.length - 1; i >= 0; i--) {
+              gctx.shadowBlur = i ? 0 : mfs;
+              gctx.fillStyle = `rgba(215,228,255,${(a * (1 - i / TRAIL.length)).toFixed(3)})`;
+              gctx.fillText(TRAIL[i], hx - m.dx * step * i, hy - m.dy * step * i);
+            }
+            return true;
+          });
+          // meteors fly behind the tower: cut its outline out of them
+          gctx.shadowBlur = 0;
+          gctx.globalCompositeOperation = "destination-out";
+          gctx.fillStyle = "#000";
+          for (let y = 0; y < rows; y++) {
+            const sp = spans[y];
+            if (sp) gctx.fillRect((litOx + sp[0] - 2) * litCw, (litOy + y) * litLh, (sp[1] - sp[0] + 5) * litCw, litLh + 0.5);
+          }
+          gctx.globalCompositeOperation = "source-over";
+        }
+
+        if (k > 0.002) {
+          gctx.font = `${litFs}px "JetBrains Mono", ui-monospace, monospace`;
+          gctx.globalAlpha = k;
+          gctx.shadowBlur = 0;
+          for (const [px, py, ch, rgb] of halo) {
+            gctx.fillStyle = rgb;
+            if (ch === "█") gctx.fillRect(px, py - litLh / 2, litCw + 0.5, litLh + 0.5);
+            else gctx.fillText(ch, px, py);
+          }
+          gctx.shadowColor = RED;
+          gctx.shadowBlur = litFs * (1.5 + 3 * k);
+          gctx.fillStyle = "#ff2a1f";
+          for (const [px, py] of lit) gctx.fillText("█", px, py);
+          gctx.globalAlpha = 1;
+        }
       }
-      ctx.shadowBlur = 0;
+      if (!still) requestAnimationFrame(pulse);
     };
 
     const img = new Image();
@@ -201,6 +306,7 @@
       colours = octx.getImageData(0, 0, cols, rows).data;
       analyse();
       draw();
+      requestAnimationFrame(pulse);
     });
     let t = 0;
     window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(draw, 100); });
@@ -271,8 +377,16 @@
       grid = { cols: COLS, rows: rowsN, cells };
     };
 
-    const paint = () => {
+    // Each cell flickers through random glyphs, then locks; the sweep runs left to right
+    // and the slashed 0 locks last, with a flash.
+    const NOISE = "░▒▓█<>/\|=+*#%01";
+    let t0 = 0, introDone = still;
+    const lockAt = (c) => c.zero ? 1150 + c.y * 12 : (c.x / grid.cols) * 900 + hash01(c.x, c.y) * 350;
+    const hash01 = (x, y) => { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); };
+
+    const paint = (now = performance.now()) => {
       if (!grid) return;
+      const t = introDone ? Infinity : now - t0;
       const maxW = Math.min(nameEl.parentElement.clientWidth, 560);
       const fs = maxW / (grid.cols * 0.6);
       const cw = fs * 0.6, lh = fs * 1.2;
@@ -288,12 +402,24 @@
       nctx.clearRect(0, 0, w, h);
       nctx.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`;
       nctx.textBaseline = "middle";
-      for (const { x, y, ch, zero } of grid.cells) {
-        const t = y / Math.max(1, grid.rows - 1);
+      for (const cell of grid.cells) {
+        const { x, y, zero } = cell;
+        let ch = cell.ch;
+        const at = t === Infinity ? 0 : lockAt(cell);
+        if (t < at - 320) continue;                      // not reached yet
+        if (t < at) {                                    // scrambling
+          ch = NOISE[(Math.floor(t / 45) * 7 + x * 13 + y * 31) % NOISE.length];
+          nctx.shadowBlur = 0;
+          nctx.fillStyle = (x + y + Math.floor(t / 45)) % 5 ? "#5b2a26" : "#ff4a3d";
+          nctx.fillText(ch, x * cw, y * lh + lh / 2);
+          continue;
+        }
+        const flash = zero && t - at < 400 ? 1 - (t - at) / 400 : 0;
+        const v = y / Math.max(1, grid.rows - 1);
         // white like the tower's steel, a little dimmer towards the bottom
-        const r = zero ? 255 : 244 - t * 40, g = zero ? 70 + (1 - t) * 30 : 241 - t * 42, b = zero ? 58 + (1 - t) * 20 : 233 - t * 44;
+        const r = zero ? 255 : 244 - v * 40, g = zero ? 70 + (1 - v) * 30 + flash * 150 : 241 - v * 42, b = zero ? 58 + (1 - v) * 20 + flash * 140 : 233 - v * 44;
         nctx.fillStyle = `rgb(${r | 0},${g | 0},${b | 0})`;
-        if (zero) { nctx.shadowColor = "#ff4a3d"; nctx.shadowBlur = fs * 1.2; } else nctx.shadowBlur = 0;
+        if (zero) { nctx.shadowColor = "#ff4a3d"; nctx.shadowBlur = fs * (1.2 + 3 * flash); } else nctx.shadowBlur = 0;
         nctx.fillText(ch, x * cw, y * lh + lh / 2);
       }
       nctx.shadowBlur = 0;
@@ -307,11 +433,188 @@
       : Promise.resolve();
     fontsReady.then(() => {
       sample();
-      paint();
+      t0 = performance.now();
       nameEl.classList.add("drawn");
+      const loop = (now) => {
+        if (now - t0 > 1700) introDone = true;
+        paint(now);
+        if (!introDone) requestAnimationFrame(loop);
+      };
+      if (still) paint(); else requestAnimationFrame(loop);
       let rt = 0;
-      window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(paint, 100); });
+      window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => paint(), 100); });
     });
+  }
+
+  // ---- cards fade in as they scroll into view, and each card's visual starts then ----
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // a bar of eighth-blocks, `f` of `w` cells, padded to `w`
+  const bar = (f, w) => {
+    const e = Math.round(Math.max(0, Math.min(1, f)) * w * 8);
+    return ("█".repeat(e >> 3) + (e & 7 ? "▏▎▍▌▋▊▉"[(e & 7) - 1] : "")).padEnd(w);
+  };
+  // calls frame(t) with t from 0 to 1 over `ms`, then done(); reduced motion jumps to the end
+  const play = (ms, frame, done) => {
+    if (reduced) { frame(1); if (done) done(); return; }
+    const t0 = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, (now - t0) / ms);
+      frame(t);
+      if (t < 1) requestAnimationFrame(step); else if (done) done();
+    };
+    requestAnimationFrame(step);
+  };
+  // click to replay, once a run has finished
+  const replayable = (el, run) => {
+    const go = () => { el.classList.remove("done"); run(() => el.classList.add("done")); };
+    el.addEventListener("click", () => { if (el.classList.contains("done")) go(); });
+    go();
+  };
+
+  const VIZ = {
+    // Implode: a race on the 190 MB corpus; bars fill at each tool's real encode speed.
+    race(el) {
+      const rows = [["zstd -19", 31.2, 110.8], ["zstd -22", 31.0, 350.5], ["implode", 28.0, 109.2]];
+      const SPAN = 350.5, W = 22;
+      replayable(el, (done) => play(7000, (t) => {
+        const clock = t * SPAN;
+        const lines = [`compressing 190 MB corpus   <i>${String(Math.round(clock)).padStart(3)} s</i>`, ""];
+        for (const [name, size, time] of rows) {
+          const p = Math.min(1, clock / time);
+          const me = name === "implode";
+          lines.push(`${name.padEnd(9)} <b class="bar${me ? "" : " dim"}">${bar(p * size / 31.2, W)}</b> ${(p * size).toFixed(1).padStart(4)} MB  ${
+            p < 1 ? `${String(Math.round(clock)).padStart(3)} s` : `<i>${String(Math.round(time)).padStart(3)} s ✓</i>`}`);
+        }
+        lines.push("", t < 1 ? "" : `implode: <i>9.8% smaller, 3.2× faster</i> than -22  <u>↻</u>`);
+        el.innerHTML = lines.join("\n");
+      }, done));
+    },
+
+    // Voidex: the 100 test files, filled in one by one; red where Voidex won.
+    waffle(el) {
+      const WON = 89;
+      replayable(el, (done) => play(2600, (t) => {
+        const n = Math.round(t * 100);
+        const lines = [];
+        for (let r = 0; r < 10; r++) {
+          let row = "";
+          for (let c = 0; c < 10; c++) {
+            const i = r * 10 + c;
+            row += i >= n ? `<b class="bar dim">·</b> ` : i < WON ? `<b class="bar">■</b> ` : `<b class="bar dim">■</b> `;
+          }
+          const side = ["", `  <i>${String(Math.min(n, WON)).padStart(2)}</i> smaller`, "  than winrar", "",
+            `  <b class="bar dim">■</b> winrar`, "  smaller or", "  equal", "", t < 1 ? "" : "  53.0 → <i>50.1 MB</i>", t < 1 ? "" : "  total  <u>↻</u>"][r];
+          lines.push(row + side);
+        }
+        el.innerHTML = lines.join("\n");
+      }, done));
+    },
+
+    // SEC: the same 5 GB recompression done two ways, looping.
+    pipe(el) {
+      const run = () => play(5000, (t) => {
+        const gb = (t * 5).toFixed(1);
+        const tick = Math.floor(t * 40);
+        // the pool's four buffers fill and drain as the two threads trade them
+        const pool = [0, 1, 2, 3].map((k) => (t < 1 && ((tick * 7 + k * 13) % 5) < 3 ? `<b class="bar">█</b>` : `<b class="bar dim">░</b>`)).join("");
+        el.innerHTML = [
+          `recompress 5 GB .tar.gz → .tar.zst  <i>${String(Math.round(t * 100)).padStart(3)}%</i>`,
+          "",
+          `                     temp written to disk`,
+          `naive  gz ─▶ disk ─▶ zst  <b class="bar dim">${bar(t, 10)}</b> ${gb.padStart(3)} GB`,
+          `sec    gz ─▶ ${pool} ─▶ zst  ${"".padEnd(10)}   <i>0 B</i>`,
+          "",
+          t < 1 ? "" : `<i>5 GB of writes skipped</i>`,
+        ].join("\n");
+      }, () => { if (!reduced) setTimeout(run, 2200); });
+      run();
+    },
+
+    // Mapa: Slovakia appearing out of its 10 378 transmitter sites.
+    map(el) {
+      const ctx = el.getContext("2d");
+      const colour = (name) => /Mobil/.test(name) ? "#6b6962" : /Rozhlas|TV/.test(name) ? "#ff4a3d" : "#7fb3d5";
+      fetch("map-points.json").then((r) => r.json()).then((layers) => {
+        const pts = [];
+        for (const l of layers) for (const p of l.pts) pts.push([p[0], p[1], colour(l.name)]);
+        // broadcast and other sites on top of the grey mobile mesh, each group in random order
+        const rank = (c) => (c === "#6b6962" ? 0 : 1);
+        pts.sort((a, b) => rank(a[2]) - rank(b[2]) || Math.sin(a[0] * 999 + a[1] * 7) - Math.sin(b[0] * 999 + b[1] * 7));
+        const LON0 = 16.75, LON1 = 22.65, LAT0 = 47.65, LAT1 = 49.65, K = Math.cos(48.7 * Math.PI / 180);
+        let drawn = 0, sx = 1, w = 0, h = 0;
+        const setup = () => {
+          const dpr = Math.min(window.devicePixelRatio || 1, 3);
+          w = el.clientWidth; h = el.clientHeight;
+          el.width = Math.round(w * dpr); el.height = Math.round(h * dpr);
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          sx = Math.min(w / ((LON1 - LON0) * K), h / (LAT1 - LAT0));
+          drawn = 0;
+        };
+        const drawTo = (n) => {
+          const ox = (w - (LON1 - LON0) * K * sx) / 2, oy = (h - (LAT1 - LAT0) * sx) / 2;
+          for (; drawn < n; drawn++) {
+            const [lon, lat, c] = pts[drawn];
+            ctx.fillStyle = c;
+            ctx.globalAlpha = c === "#6b6962" ? 0.7 : 1;
+            const r = c === "#6b6962" ? 1 : 1.6;
+            ctx.beginPath();
+            ctx.arc(ox + (lon - LON0) * K * sx, oy + (LAT1 - lat) * sx, r, 0, 7);
+            ctx.fill();
+          }
+        };
+        setup();
+        replayable(el, (done) => { setup(); play(3200, (t) => drawTo(Math.round(t * t * pts.length)), done); });
+        let rt = 0;
+        window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { setup(); drawTo(pts.length); }, 150); });
+      }).catch(() => { /* the legend still says what's there */ });
+    },
+
+    // Keysnipe: chat scrolls, a key drops, it's gone in ~300 ms.
+    chat(el) {
+      const users = ["mira_pl", "deadpixel", "kubo07", "lennyx", "sk_gamer", "noxx", "patrik_cs", "zuzi", "hexa", "tomas_rx"];
+      const says = ["gg", "lets goooo", "is the giveaway now?", "first time here", "KEKW", "that clutch tho", "W streamer",
+        "o7", "key when", "lag?", "bro is cooking", "chat is fast today", "pog"];
+      const keyChar = () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)];
+      const key = () => [0, 1, 2].map(() => Array.from({ length: 5 }, keyChar).join("")).join("-");
+      const pick = (a) => a[Math.floor(Math.random() * a.length)];
+      const log = [];
+      const show = () => { el.innerHTML = log.slice(-7).join("\n"); };
+      const line = () => `<u>${pick(users).padEnd(10)}</u> ${pick(says)}`;
+      if (reduced) {
+        log.push(line(), line(), line(), line(), `<u>${"giveaway".padEnd(10)}</u> <b class="bar">${key()}</b>`, `<i>  ↳ redeemed on steam   ~300 ms ✓</i>`);
+        show();
+        return;
+      }
+      for (let i = 0; i < 6; i++) log.push(line());
+      let n = 0;
+      const next = () => {
+        n++;
+        if (n % 9 === 0) {
+          log.push(`<u>${"giveaway".padEnd(10)}</u> <b class="bar">${key()}</b>`);
+          show();
+          setTimeout(() => { log.push(`<i>  ↳ redeemed on steam   ~300 ms ✓</i>`); show(); setTimeout(next, 2600); }, 300);
+          return;
+        }
+        log.push(line());
+        show();
+        setTimeout(next, 350 + Math.random() * 650);
+      };
+      show();
+      next();
+    },
+  };
+
+  if ("IntersectionObserver" in window) {
+    document.documentElement.classList.add("js");
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        e.target.classList.add("in");
+        io.unobserve(e.target);
+        for (const v of e.target.querySelectorAll("[data-viz]")) VIZ[v.dataset.viz](v);
+      }
+    }, { threshold: 0.2 });
+    for (const card of document.querySelectorAll(".card")) io.observe(card);
   }
 
   // ---- copy buttons ----

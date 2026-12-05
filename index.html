@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin />
     <link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&display=swap" rel="stylesheet" />
     <link rel="preload" href="fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="styles.css?v=16" />
+    <link rel="stylesheet" href="styles.css?v=18" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   </head>
   <body>
@@ -38,25 +38,50 @@
             <h3>Implode</h3>
             <p class="meta">rust · compression engine · closed source</p>
           </header>
-          <p>Lossless compressor for general files. LZ matching with adaptive entropy coding and a chunked container, so it can stream or let you seek into an archive without unpacking it all.</p>
-<pre class="chart" aria-label="Compressed size of a 190 MB test corpus">zstd -19  <b class="bar dim">██████████████████████████████</b> 31.2 MB
-zstd -22  <b class="bar dim">█████████████████████████████▊</b> 31.0 MB
-implode   <b class="bar">██████████████████████████▉</b>    28.0 MB  <i>-9.8%, and faster</i></pre>
+          <p class="lede">Lossless compressor for general files that beats zstd -22 on size and still encodes faster.</p>
+          <div class="split">
+            <dl class="cs">
+              <dt>goal</dt>
+              <dd>Smaller than zstd at its max level, without paying zstd -22's encode time.</dd>
+              <dt>how</dt>
+              <dd>An optimal dynamic-programming parse over match candidates instead of a greedy one, adaptive entropy coding, page-aware filters, and a chunked container. In browse mode the chunk table doubles as a seek index, so reading 64 KiB from the middle of an archive decodes only the chunks it touches.</dd>
+              <dt>result</dt>
+              <dd>28.0 MB vs 31.0 MB on a 22-file, 190 MB corpus, in 109 s vs 351 s for zstd -22. Most of the win is on logs, CSVs, executables and SQL.</dd>
+            </dl>
+            <div>
+<pre class="chart viz" data-viz="race" aria-label="Animation: a race compressing a 190 MB corpus. implode finishes in 109 s at 28.0 MB, zstd -19 in 111 s at 31.2 MB, zstd -22 in 351 s at 31.0 MB">size, 190 MB corpus
+zstd -19  31.2 MB  111 s
+zstd -22  31.0 MB  351 s
+implode   28.0 MB  109 s</pre>
+            </div>
+          </div>
           <p class="foot">
             <a href="https://www.implode-cli.app" target="_blank" rel="noreferrer">implode-cli.app ↗</a>
             <button type="button" class="copy cmd" data-copy="npm i -g implode-cli">$ npm i -g implode-cli<span class="copied"> copied</span></button>
           </p>
         </article>
 
-        <article class="card">
+        <article class="card wide">
           <header>
             <h3>Voidex</h3>
             <p class="meta">typescript, rust · windows app</p>
           </header>
-          <p>Free compression app for Windows. Drag a file to the right edge of the screen and drop it. It picks a codec per file (zstd, Brotli, LZ4, xz) and checks every archive after writing it.</p>
-<pre class="chart" aria-label="Total output over 100 test files">winrar    <b class="bar dim">████████████████████</b> 53.0 MB
+          <p class="lede">Free compression app for Windows. Drag a file to the right edge of the screen and drop it.</p>
+          <div class="split">
+            <dl class="cs">
+              <dt>goal</dt>
+              <dd>Compression with no archive menus and no format decisions.</dd>
+              <dt>how</dt>
+              <dd>A drop drawer hides off the right edge and slides in when you drag toward it. Each file gets tested against zstd, Brotli, LZ4 and xz and keeps the smallest result. Every archive is unpacked again and checked against the original's fingerprint; if that fails, the original is left alone. Hold Shift while dropping for a password.</dd>
+              <dt>result</dt>
+              <dd>
+<pre class="chart viz" data-viz="waffle" aria-label="Voidex made the smaller archive in 89 of 100 tests; 50.1 MB total against WinRAR's 53.0 MB">winrar    <b class="bar dim">████████████████████</b> 53.0 MB
 voidex    <b class="bar">██████████████████▉</b>  50.1 MB
           smaller in <i>89 of 100</i> tests</pre>
+              </dd>
+            </dl>
+            <img class="shot" src="img/voidex.png" width="760" height="480" loading="lazy" alt="Voidex main window: a drop zone with Choose files and Choose folder buttons" />
+          </div>
           <p class="foot">
             <a href="https://www.voidex.cyou" target="_blank" rel="noreferrer">voidex.cyou ↗</a>
             <a href="https://github.com/axel0n/Voidex" target="_blank" rel="noreferrer">github ↗</a>
@@ -69,10 +94,16 @@ voidex    <b class="bar">██████████████████�
             <h3>SEC</h3>
             <p class="meta">rust · cli</p>
           </header>
-          <p>Recompresses an archive in one process without writing the unpacked data to disk. On a 5 GB archive that skips 5 GB of temp files.</p>
-<pre class="chart" aria-label="How SEC works">old.tar.gz ─▶ decompress ─┐
+          <p class="lede">Recompresses an archive in one process without writing the unpacked data to disk.</p>
+<pre class="chart viz" data-viz="pipe" aria-label="Animation: recompressing a 5 GB archive. The naive way writes 5 GB of temp data to disk; SEC writes none, passing chunks through a small RAM pool">old.tar.gz ─▶ decompress ─┐
                           <i>[ ram pool ]</i>
 new.tar.zst ◀─ compress ◀─┘</pre>
+          <dl class="cs">
+            <dt>how</dt>
+            <dd>One thread decompresses into a fixed pool of buffers while the compressor drains it. When the pool is full the reader waits, so memory stays bounded no matter how big the archive is. Handles gzip, bzip2, xz, lzma, zstd, Brotli, and ZIPs entry by entry.</dd>
+            <dt>result</dt>
+            <dd>On a 5 GB archive, 5 GB of temp writes (and the reads after them) never happen.</dd>
+          </dl>
           <p class="foot">
             <a href="https://github.com/axel0n/sec" target="_blank" rel="noreferrer">github ↗</a>
             <span class="live" data-repo="sec"></span>
@@ -84,9 +115,20 @@ new.tar.zst ◀─ compress ◀─┘</pre>
             <h3>UsageRings</h3>
             <p class="meta">c# · windows widget</p>
           </header>
-          <p>Small widget that sits on the desktop wallpaper and shows how much of my Claude limits I've used.</p>
-<pre class="chart" aria-label="Example of the widget's readout">session  <b class="bar">██▌</b><b class="bar dim">░░░░░░░░░░░░░░░░░</b> 11%
-weekly   <b class="bar">▌</b><b class="bar dim">░░░░░░░░░░░░░░░░░░░</b>  2%</pre>
+          <p class="lede">Small widget that sits on the desktop wallpaper and shows how much of my Claude limits I've used.</p>
+          <div class="rings">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="track" cx="60" cy="60" r="50" pathLength="100" />
+              <circle class="ring" cx="60" cy="60" r="50" pathLength="100" style="--v: 11" />
+              <circle class="track" cx="60" cy="60" r="36" pathLength="100" />
+              <circle class="ring weekly" cx="60" cy="60" r="36" pathLength="100" style="--v: 2" />
+            </svg>
+            <p><b>11%</b> session<br /><b class="weekly">2%</b> weekly<br /><span>resets in 3h 12m</span></p>
+          </div>
+          <dl class="cs">
+            <dt>how</dt>
+            <dd>Lives behind all windows, survives Win+D, and stays out of the taskbar and Alt+Tab. Follows the Windows light/dark theme and shows when each limit resets.</dd>
+          </dl>
           <p class="foot">
             <a href="https://github.com/axel0n/UsageRings/releases/latest" target="_blank" rel="noreferrer">download ↗</a>
             <a href="https://github.com/axel0n/UsageRings" target="_blank" rel="noreferrer">github ↗</a>
@@ -96,12 +138,31 @@ weekly   <b class="bar">▌</b><b class="bar dim">░░░░░░░░░░
 
         <article class="card">
           <header>
+            <h3>Mapa vysielačov SK</h3>
+            <p class="meta">javascript · vite · web map</p>
+          </header>
+          <p class="lede">Interactive map of every transmitter, repeater and radio network in Slovakia I could find data for.</p>
+          <canvas class="viz map" data-viz="map" role="img" aria-label="Map of Slovakia drawn from 10,378 transmitter points"></canvas>
+          <p class="legend"><span class="k-mob">●</span> mobile <span class="k-bc">●</span> radio &amp; tv <span class="k-oth">●</span> rail, radar, tetrapol, ham <em>10 378 points · 9 layers</em></p>
+          <dl class="cs">
+            <dt>how</dt>
+            <dd>Merges a community uMap with the regulator's official lists for exact ERP, fills in elevations from SRTM, and labels every estimate as one. Search ignores diacritics, "nearest" sorts sites by distance from you, and the whole thing exports to Google Earth. The build refuses to ship if the data fails its checks.</dd>
+          </dl>
+          <p class="foot"><span class="live">not public yet</span></p>
+        </article>
+
+        <article class="card">
+          <header>
             <h3>Keysnipe</h3>
             <p class="meta">python · private</p>
           </header>
-          <p>Watches Twitch chat for Steam keys and redeems them on my account before anyone else can.</p>
-<pre class="chart" aria-label="How Keysnipe works">twitch chat ─▶ XXXXX-XXXXX-XXXXX ─▶ steam
+          <p class="lede">Watches Twitch chat for Steam keys and redeems them on my account before anyone else can.</p>
+<pre class="chart viz" data-viz="chat" aria-label="Animation: Twitch chat scrolls by, a Steam key is posted and redeemed in about 300 ms">twitch chat ─▶ XXXXX-XXXXX-XXXXX ─▶ steam
                      <i>~300 ms</i></pre>
+          <dl class="cs">
+            <dt>how</dt>
+            <dd>Reads chat over Twitch's anonymous IRC, which needs no token and is the lowest-latency way in. Redeems with a direct request on my logged-in Steam session, so no browser starts at snipe time. A dry-run mode replays old streams' chat for testing.</dd>
+          </dl>
           <p class="foot"><span class="live">private repo</span></p>
         </article>
       </div>
@@ -115,6 +176,6 @@ weekly   <b class="bar">▌</b><b class="bar dim">░░░░░░░░░░
     </footer>
 
     <script src="art.js?v=7" defer></script>
-    <script src="main.js?v=24" defer></script>
+    <script src="main.js?v=35" defer></script>
   </body>
 </html>
