@@ -6,15 +6,17 @@
     <title>Axel0n</title>
     <meta name="description" content="Axel, full-stack developer from Slovakia. Rust, Python, compression." />
     <meta name="theme-color" content="#09090b" />
+    <script>try { document.documentElement.dataset.theme = localStorage.getItem("theme") || "dark"; } catch {}</script>
     <link rel="preconnect" href="https://api.fontshare.com" crossorigin />
     <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin />
     <link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700,900&display=swap" rel="stylesheet" />
     <link rel="preload" href="fonts/JetBrainsMono-Regular.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="styles.css?v=18" />
+    <link rel="stylesheet" href="styles.css?v=31" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   </head>
   <body>
     <canvas id="sky" class="sky" aria-hidden="true"></canvas>
+    <button type="button" id="theme" class="theme">☀ sunrise</button>
     <header class="hero">
       <div class="intro">
         <h1 class="name"><canvas id="name-art" aria-hidden="true"></canvas><span class="name-text">Axel0n</span></h1>
@@ -30,9 +32,17 @@
     </header>
 
     <main id="work" class="work">
-      <h2 class="section-title"><span>01</span> work</h2>
+      <div class="section-title">
+        <h2>tune into my work</h2>
+        <span id="freq" aria-hidden="true"></span>
+        <button type="button" id="show-all" class="copy" hidden>see all of it at once</button>
+      </div>
 
-      <div class="grid">
+      <div id="tuner" class="scale" hidden>
+        <input type="range" id="dial" min="88" max="108" step="0.1" value="88" aria-label="Tune into my work" />
+      </div>
+
+      <div id="stage" class="grid">
         <article class="card wide">
           <header>
             <h3>Implode</h3>
@@ -42,18 +52,13 @@
           <div class="split">
             <dl class="cs">
               <dt>goal</dt>
-              <dd>Smaller than zstd at its max level, without paying zstd -22's encode time.</dd>
+              <dd>Smaller than zstd at its max level, without paying for it in time.</dd>
               <dt>how</dt>
               <dd>An optimal dynamic-programming parse over match candidates instead of a greedy one, adaptive entropy coding, page-aware filters, and a chunked container. In browse mode the chunk table doubles as a seek index, so reading 64 KiB from the middle of an archive decodes only the chunks it touches.</dd>
               <dt>result</dt>
-              <dd>28.0 MB vs 31.0 MB on a 22-file, 190 MB corpus, in 109 s vs 351 s for zstd -22. Most of the win is on logs, CSVs, executables and SQL.</dd>
+              <dd>22 test files, 203.8 MB: down to 24.2 MB in 61 s, where zstd -22 gets 31.0 MB in 181 s. Most of the win is on logs, CSVs, executables and SQL.</dd>
             </dl>
-            <div>
-<pre class="chart viz" data-viz="race" aria-label="Animation: a race compressing a 190 MB corpus. implode finishes in 109 s at 28.0 MB, zstd -19 in 111 s at 31.2 MB, zstd -22 in 351 s at 31.0 MB">size, 190 MB corpus
-zstd -19  31.2 MB  111 s
-zstd -22  31.0 MB  351 s
-implode   28.0 MB  109 s</pre>
-            </div>
+            <canvas class="viz crush" data-viz="crush" role="img" aria-label="The 22 test files drawn to scale and crushed one by one. implode ends at 24.2 MB after 61 seconds, zstd -22 at 31.0 MB after 181 seconds"></canvas>
           </div>
           <p class="foot">
             <a href="https://www.implode-cli.app" target="_blank" rel="noreferrer">implode-cli.app ↗</a>
@@ -74,13 +79,19 @@ implode   28.0 MB  109 s</pre>
               <dt>how</dt>
               <dd>A drop drawer hides off the right edge and slides in when you drag toward it. Each file gets tested against zstd, Brotli, LZ4 and xz and keeps the smallest result. Every archive is unpacked again and checked against the original's fingerprint; if that fails, the original is left alone. Hold Shift while dropping for a password.</dd>
               <dt>result</dt>
-              <dd>
-<pre class="chart viz" data-viz="waffle" aria-label="Voidex made the smaller archive in 89 of 100 tests; 50.1 MB total against WinRAR's 53.0 MB">winrar    <b class="bar dim">████████████████████</b> 53.0 MB
-voidex    <b class="bar">██████████████████▉</b>  50.1 MB
-          smaller in <i>89 of 100</i> tests</pre>
-              </dd>
+              <dd>Smaller than WinRAR on 89 of 100 test files. All of them together: 50.1 MB against 53.0 MB.</dd>
             </dl>
-            <img class="shot" src="img/voidex.png" width="760" height="480" loading="lazy" alt="Voidex main window: a drop zone with Choose files and Choose folder buttons" />
+            <div class="viz desk" data-viz="desk" role="img" aria-label="A desktop with three files. Dragging one to the right edge slides out the Voidex drawer, and dropping it there makes a .vdx archive beside it">
+              <div class="file" style="top: 10px"><img src="img/docx.png" width="48" height="48" alt="" /><span>thesis.docx</span></div>
+              <div class="file vdx" style="top: 10px"><img src="img/vdx.png" width="48" height="48" alt="" /><span>thesis.vdx</span></div>
+              <div class="file" style="top: 103px"><img src="img/log.png" width="48" height="48" alt="" /><span>server.log</span></div>
+              <div class="file vdx" style="top: 103px"><img src="img/vdx.png" width="48" height="48" alt="" /><span>server.vdx</span></div>
+              <div class="file" style="top: 196px"><img src="img/csv.png" width="48" height="48" alt="" /><span>survey.csv</span></div>
+              <div class="file vdx" style="top: 196px"><img src="img/vdx.png" width="48" height="48" alt="" /><span>survey.vdx</span></div>
+              <div class="zone"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4" /></svg><b>Drop items here</b><span>Compress with Voidex</span></div>
+              <div class="tab"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6" /></svg></div>
+              <div class="hand"></div>
+            </div>
           </div>
           <p class="foot">
             <a href="https://www.voidex.cyou" target="_blank" rel="noreferrer">voidex.cyou ↗</a>
@@ -95,9 +106,7 @@ voidex    <b class="bar">██████████████████�
             <p class="meta">rust · cli</p>
           </header>
           <p class="lede">Recompresses an archive in one process without writing the unpacked data to disk.</p>
-<pre class="chart viz" data-viz="pipe" aria-label="Animation: recompressing a 5 GB archive. The naive way writes 5 GB of temp data to disk; SEC writes none, passing chunks through a small RAM pool">old.tar.gz ─▶ decompress ─┐
-                          <i>[ ram pool ]</i>
-new.tar.zst ◀─ compress ◀─┘</pre>
+          <canvas class="viz grains" data-viz="grains" role="img" aria-label="The same 5 GB recompressed twice: with a temp file it all piles up on disk first, with sec it passes through four small buffers"></canvas>
           <dl class="cs">
             <dt>how</dt>
             <dd>One thread decompresses into a fixed pool of buffers while the compressor drains it. When the pool is full the reader waits, so memory stays bounded no matter how big the archive is. Handles gzip, bzip2, xz, lzma, zstd, Brotli, and ZIPs entry by entry.</dd>
@@ -116,14 +125,24 @@ new.tar.zst ◀─ compress ◀─┘</pre>
             <p class="meta">c# · windows widget</p>
           </header>
           <p class="lede">Small widget that sits on the desktop wallpaper and shows how much of my Claude limits I've used.</p>
-          <div class="rings">
-            <svg viewBox="0 0 120 120" aria-hidden="true">
-              <circle class="track" cx="60" cy="60" r="50" pathLength="100" />
-              <circle class="ring" cx="60" cy="60" r="50" pathLength="100" style="--v: 11" />
-              <circle class="track" cx="60" cy="60" r="36" pathLength="100" />
-              <circle class="ring weekly" cx="60" cy="60" r="36" pathLength="100" style="--v: 2" />
-            </svg>
-            <p><b>11%</b> session<br /><b class="weekly">2%</b> weekly<br /><span>resets in 3h 12m</span></p>
+          <div class="viz wallpaper" data-viz="widget">
+            <div class="widget" role="img" aria-label="The widget with example numbers: session 62%, weekly 34%">
+              <svg viewBox="0 0 64 64" aria-hidden="true">
+                <defs>
+                  <linearGradient id="ring-s" gradientUnits="userSpaceOnUse" x1="60" y1="32" x2="12" y2="52"><stop stop-color="#7bda92" /><stop offset="1" stop-color="#34c759" /></linearGradient>
+                  <linearGradient id="ring-w" gradientUnits="userSpaceOnUse" x1="50" y1="32" x2="22" y2="47"><stop stop-color="#d6affd" /><stop offset="1" stop-color="#c084fc" /></linearGradient>
+                </defs>
+                <circle cx="32" cy="32" r="28.25" stroke="#34c759" stroke-opacity="0.2" />
+                <circle cx="32" cy="32" r="18.25" stroke="#c084fc" stroke-opacity="0.2" />
+                <g transform="rotate(-90 32 32)">
+                  <circle class="ring" cx="32" cy="32" r="28.25" pathLength="100" stroke="url(#ring-s)" style="--v: 62" />
+                  <circle class="ring" cx="32" cy="32" r="18.25" pathLength="100" stroke="url(#ring-w)" style="--v: 34" />
+                </g>
+                <path d="M27 32h10M27.7 29.5l8.6 5M29.5 27.7l5 8.6M32 27v10M34.5 27.7l-5 8.6M36.3 29.5l-8.6 5" stroke="#d97757" />
+              </svg>
+              <p><span style="color: #34c759">Session</span><b>62%</b><small data-reset>3h 12m</small></p>
+              <p><span style="color: #c084fc">Weekly</span><b>34%</b><small>Mon 9:00 AM</small></p>
+            </div>
           </div>
           <dl class="cs">
             <dt>how</dt>
@@ -143,7 +162,7 @@ new.tar.zst ◀─ compress ◀─┘</pre>
           </header>
           <p class="lede">Interactive map of every transmitter, repeater and radio network in Slovakia I could find data for.</p>
           <canvas class="viz map" data-viz="map" role="img" aria-label="Map of Slovakia drawn from 10,378 transmitter points"></canvas>
-          <p class="legend"><span class="k-mob">●</span> mobile <span class="k-bc">●</span> radio &amp; tv <span class="k-oth">●</span> rail, radar, tetrapol, ham <em>10 378 points · 9 layers</em></p>
+          <p class="legend"><span class="k-mob">mobile</span> <span class="k-bc">radio and TV</span> <span class="k-oth">rail, radar, tetrapol, ham</span></p>
           <dl class="cs">
             <dt>how</dt>
             <dd>Merges a community uMap with the regulator's official lists for exact ERP, fills in elevations from SRTM, and labels every estimate as one. Search ignores diacritics, "nearest" sorts sites by distance from you, and the whole thing exports to Google Earth. The build refuses to ship if the data fails its checks.</dd>
@@ -157,11 +176,15 @@ new.tar.zst ◀─ compress ◀─┘</pre>
             <p class="meta">python · private</p>
           </header>
           <p class="lede">Watches Twitch chat for Steam keys and redeems them on my account before anyone else can.</p>
-<pre class="chart viz" data-viz="chat" aria-label="Animation: Twitch chat scrolls by, a Steam key is posted and redeemed in about 300 ms">twitch chat ─▶ XXXXX-XXXXX-XXXXX ─▶ steam
-                     <i>~300 ms</i></pre>
+          <div class="viz term" data-viz="snipe" role="img" aria-label="The Keysnipe dashboard: a streamer posts a key with two characters hidden, reveals them one at a time, and it is assembled and redeemed">
+            <div><h4 class="b">chat</h4><div data-panel="chat" class="feed"></div></div>
+            <div><h4 class="m">split-keys</h4><div data-panel="split"></div></div>
+            <div><h4 class="g">hits</h4><div data-panel="hits" class="two"></div></div>
+            <div><h4 class="dim">keysnipe</h4><div data-panel="bar"></div></div>
+          </div>
           <dl class="cs">
             <dt>how</dt>
-            <dd>Reads chat over Twitch's anonymous IRC, which needs no token and is the lowest-latency way in. Redeems with a direct request on my logged-in Steam session, so no browser starts at snipe time. A dry-run mode replays old streams' chat for testing.</dd>
+            <dd>Reads chat over Twitch's anonymous IRC, which needs no token and is the lowest-latency way in. Redeems with a direct request on my logged-in Steam session, so no browser starts at snipe time. When a streamer hides a few characters and posts them one at a time, it fills them in as they come. A dry-run mode replays old streams' chat for testing.</dd>
           </dl>
           <p class="foot"><span class="live">private repo</span></p>
         </article>
@@ -169,13 +192,13 @@ new.tar.zst ◀─ compress ◀─┘</pre>
     </main>
 
     <footer class="contact">
-      <h2 class="section-title"><span>02</span> contact</h2>
+      <h2 class="section-title">contact</h2>
       <p>The fastest way to reach me is Discord: <button type="button" class="copy" data-copy="paul_orwhatever">@paul_orwhatever<span class="copied"> copied</span></button></p>
       <p class="dim">Code lives at <a href="https://github.com/axel0n" target="_blank" rel="noreferrer">github.com/axel0n</a>.</p>
       <p class="sign">Axel0n · slovakia · <span id="local-time">--:--</span></p>
     </footer>
 
     <script src="art.js?v=7" defer></script>
-    <script src="main.js?v=35" defer></script>
+    <script src="main.js?v=48" defer></script>
   </body>
 </html>

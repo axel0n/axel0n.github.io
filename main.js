@@ -10,6 +10,47 @@
     return on * on * (3 - 2 * on);
   };
 
+  // ---- Night / sunrise switch: <html data-theme="light"> is the sunrise (set early in index.html) ----
+  const root = document.documentElement;
+  const isDay = () => root.dataset.theme === "light";
+  // How far the sun is up, 0 (night) to 1 (sunrise). The button moves the target and the
+  // pictures follow, so clicking halfway just turns the sun around.
+  let daylight = isDay() ? 1 : 0;
+  const followers = [];                  // called on every step of the change
+  const DAWN_MS = 5200;
+  let dawning = false;
+  const dawn = () => {
+    const goal = isDay() ? 1 : 0;
+    if (still) { daylight = goal; for (const f of followers) f(); return; }
+    if (dawning) return;
+    dawning = true;
+    let last = performance.now();
+    const step = (now) => {
+      const goal = isDay() ? 1 : 0, by = Math.min(50, Math.max(0, now - last)) / DAWN_MS;
+      last = now;
+      daylight = goal ? Math.min(1, daylight + by) : Math.max(0, daylight - by);
+      for (const f of followers) f();
+      if (daylight === goal) dawning = false; else requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  };
+  const themeButton = document.getElementById("theme");
+  if (themeButton) {
+    const label = () => {
+      themeButton.textContent = isDay() ? "☾ night" : "☀ sunrise";
+      themeButton.setAttribute("aria-label", isDay() ? "Switch to night" : "Switch to sunrise");
+      document.querySelector('meta[name="theme-color"]').content = isDay() ? "#5a4a94" : "#09090b";
+    };
+    label();
+    themeButton.addEventListener("click", () => {
+      root.dataset.theme = isDay() ? "dark" : "light";
+      try { localStorage.setItem("theme", root.dataset.theme); } catch { /* private mode: just not remembered */ }
+      label();
+      window.dispatchEvent(new Event("themechange"));
+      dawn();
+    });
+  }
+
   // ---- The night sky: the ASCII tower on one seamless sky across the page ----
   // Everything is drawn on one canvas behind the page (greyscale anti-aliasing, so
   // tiny shade characters don't get ClearType's coloured fringes). The sky itself is
@@ -19,6 +60,7 @@
   // and at the foot of the tower they dissolve into the sky, and the whole canvas
   // fades into the page going down. There is no edge anywhere to give the art away.
   const art = window.ART;
+  let skyCode = "";                        // the aurora's own source, which the name is written in
   const sky = document.getElementById("sky");
   const slot = document.getElementById("art-slot");
   const hero = document.querySelector(".hero");
@@ -30,14 +72,28 @@
     glow.setAttribute("aria-hidden", "true");
     sky.after(glow);
     const gctx = glow.getContext("2d");
+    // Back to front: the plain sky, the sun, the aurora or the clouds, the stars, then the
+    // hills and tower by night (#sky) with their sunrise version on top, then the lights.
+    const layer = (place) => {
+      const c = document.createElement("canvas");
+      c.className = "sky";
+      c.setAttribute("aria-hidden", "true");
+      place(c);
+      return c;
+    };
+    const [field, sun, aurora, stars] = [0, 1, 2, 3].map(() => layer((c) => sky.before(c)));
+    const sunlit = layer((c) => sky.after(c));
+    const fctx = field.getContext("2d"), actx = aurora.getContext("2d");
+    let geo = null;                        // where everything landed, for paintLight
+    let auroraAt = -Infinity, wasDay = false;
     let lit = [], halo = [], litFs = 0, litDpr = 1, litW = 0, litH = 0, litCw = 0, litLh = 0, litOx = 0, litOy = 0;
-    const HALO_R = 18;
+    const HALO_R = 18;                    // cells around a light whose red cast comes from it
     let meteors = [], nextMeteor = 0;
-    const TRAIL = "█▓▓▓▒▒▒▒▒░░░░░░░░░";                    // cells around a light whose red cast comes from it
+    const TRAIL = "█▓▓▓▒▒▒▒▒░░░░░░░░░";
     const rows = art.rows.length, cols = art.cols;
     const LINE = 1.2, ADV = 0.6;          // line height and glyph advance, in em
     const RED = "#ff4a3d";
-    const FEATHER_X = 36, FEATHER_Y = 22; // columns / rows over which the art dissolves
+    const FEATHER_X = 36;                 // columns over which the art dissolves
     const smooth = (v) => { const t = Math.min(1, Math.max(0, v)); return t * t * (3 - 2 * t); };
     let colours = null;                   // one RGBA per character, from art-colors.png
     let skyTop, skyBottom, towerX, towerY; // sky colours and the tower's centre (in cells)
@@ -99,6 +155,30 @@
       });
     };
 
+    // Which cells are the tower itself: non-sky cells in one big connected piece. Loose
+    // specks beside it are stars, and dim purple is the lights' glow on the night sky.
+    let solid = null;
+    const isGlow = (i) => lumAt(i) < 95 && colours[i + 2] > colours[i + 1] + 8;
+    const findSolid = () => {
+      solid = new Uint8Array(rows * cols);
+      const seen = new Uint8Array(rows * cols);
+      const steel = (x, y) => inTower(x, y) && !isSky(art.rows[y][x], (y * cols + x) * 4, x, y) && !isGlow((y * cols + x) * 4);
+      for (let start = 0; start < seen.length; start++) {
+        if (seen[start] || !steel(start % cols, Math.floor(start / cols))) continue;
+        const piece = [start];
+        seen[start] = 1;
+        for (let n = 0; n < piece.length; n++) {
+          const x = piece[n] % cols, y = Math.floor(piece[n] / cols);
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx, ny = y + dy, j = ny * cols + nx;
+            if (nx < 0 || ny < 0 || nx >= cols || ny >= rows || seen[j] || !steel(nx, ny)) continue;
+            seen[j] = 1;
+            piece.push(j);
+          }
+        }
+        if (piece.length > 30) for (const j of piece) solid[j] = 1;
+      }
+    };
     const draw = () => {
       if (!colours) return;
       const mobile = window.innerWidth <= 820;
@@ -115,8 +195,9 @@
       const heroBottom = hero.getBoundingClientRect().bottom + window.scrollY;
       const W = document.documentElement.clientWidth;
       const artBottom = sr.bottom + window.scrollY;
-      // Phones: the text sits under the art, so the sky fades out right below it.
-      const H = Math.ceil(mobile ? artBottom + window.innerHeight * 0.3 : heroBottom + window.innerHeight * 0.55);
+      // The ground starts at the tower's feet and fades into the page going down. Phones:
+      // the text sits under the art, so it is gone by then.
+      const H = Math.ceil(mobile ? artBottom + 90 : heroBottom + window.innerHeight * 0.3);
       const ox = Math.round((sr.left + window.scrollX) / cw);
       const oy = Math.round((sr.top + window.scrollY) / lh);
       const GW = Math.ceil(W / cw), GH = Math.ceil(H / lh);
@@ -125,44 +206,65 @@
       sky.style.height = `${H}px`;
       sky.width = Math.round(W * dpr);
       sky.height = Math.round(H * dpr);
-      const fadeFrom = Math.max(0, mobile ? artBottom - window.innerHeight * 0.08 : heroBottom - window.innerHeight * 0.3);
+      const groundRow = oy + rows - (mobile ? 12 : 10);
+      const fadeFrom = (groundRow + 5) * lh;
       const mask = `linear-gradient(to bottom, #000 ${fadeFrom}px, transparent ${H}px)`;
       sky.style.webkitMaskImage = mask;
       sky.style.maskImage = mask;
       glow.style.cssText = sky.style.cssText;
       glow.width = sky.width;
       glow.height = sky.height;
+      for (const c of [field, stars, sunlit]) {
+        c.style.cssText = sky.style.cssText;
+        c.width = sky.width;
+        c.height = sky.height;
+      }
+      // the plain sky is all soft gradients: a small picture scaled up is enough
+      // and it stops behind the near hill, or it would glow through the ground where that fades
+      const skyEnd = `linear-gradient(to bottom, #000 ${(groundRow + 8) * lh}px, transparent ${(groundRow + 10) * lh}px)`;
+      field.style.webkitMaskImage = skyEnd;
+      field.style.maskImage = skyEnd;
+      field.width = Math.ceil(W / 6);
+      field.height = Math.ceil(H / 6);
+      // One pixel per character cell, scaled up with hard edges.
+      aurora.width = GW;
+      aurora.height = Math.ceil(window.innerHeight * 0.6 / lh);
+      aurora.style.cssText = `width:${W}px;height:${aurora.height * lh}px;image-rendering:pixelated`;
+      auroraAt = -Infinity;
 
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, W, H);
-
-      // 1. The sky field: the file's navy from top to bottom, plus a glow around the tower.
-      const gx0 = (ox + towerX) * cw, gy0 = (oy + towerY) * lh;
-      const R = Math.max(W, H) * (mobile ? 0.55 : 0.5);
-      const GLOW = [16, 22, 42], GLOW_A = 0.55;
-      const skyAt = (px, py) => {
-        const t = Math.min(1, Math.max(0, py / H));
-        const k = GLOW_A * Math.max(0, 1 - Math.hypot(px - gx0, py - gy0) / R);
-        return [0, 1, 2].map((j) => skyTop[j] + (skyBottom[j] - skyTop[j]) * t + GLOW[j] * k);
+      const sunX = W * (mobile ? 0.24 : 0.56), sunR = Math.round((mobile ? 34 : 74) / cw);
+      sun.width = sunR * 2;
+      sun.height = sunR + 1;
+      geo = {
+        W, H, mobile, horizon: groundRow * lh, gx0: (ox + towerX) * cw, gy0: (oy + towerY) * lh,
+        sunX, sunY: (groundRow - 25 - Math.round(sunR / 4)) * lh, sunR, cw, lh,
       };
-      const vg = ctx.createLinearGradient(0, 0, 0, H);
-      vg.addColorStop(0, `rgb(${skyTop.join(",")})`);
-      vg.addColorStop(1, `rgb(${skyBottom.join(",")})`);
-      ctx.fillStyle = vg;
-      ctx.fillRect(0, 0, W, H);
-      const rg = ctx.createRadialGradient(gx0, gy0, 0, gx0, gy0, R);
-      rg.addColorStop(0, `rgba(${GLOW.join(",")},${GLOW_A})`);
-      rg.addColorStop(1, `rgba(${GLOW.join(",")},0)`);
-      ctx.globalCompositeOperation = "lighter";
-      ctx.fillStyle = rg;
-      ctx.fillRect(0, 0, W, H);
-      ctx.globalCompositeOperation = "source-over";
 
-      ctx.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`;
-      ctx.textBaseline = "middle";
+      const scene = (canvas, day) => {
+      const ctx = canvas.getContext("2d"), sctx = stars.getContext("2d");
+      for (const c of day ? [ctx] : [ctx, sctx]) {
+        c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        c.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`;
+        c.textBaseline = "middle";
+      }
+
+      // The hills: rolling ridges of cells, each with a lit top edge and some grain.
+      const ridge = (lift, amp, seed, rgb, rim, bump, depth) => {
+        for (let gx = 0; gx < GW; gx++) {
+          const u = gx * cw / (mobile ? 90 : 210), near = (gx - ox - towerX) * cw / (mobile ? 70 : 170);
+          const top = Math.round(groundRow - lift - bump * Math.exp(-near * near)
+            + amp * (Math.sin(u * 1.1 + seed) + 0.5 * Math.sin(u * 2.7 + seed * 2)) + hash(gx, seed) * 0.9);
+          const end = Math.min(GH, top + depth);
+          for (let gy = top; gy < end; gy++) {
+            const c = gy === top ? rim : rgb, k = 0.9 + hash(gx, gy + seed) * 0.2;
+            ctx.fillStyle = `rgb(${c[0] * k | 0},${c[1] * k | 0},${c[2] * k | 0})`;
+            ctx.fillRect(gx * cw, gy * lh, cw + 0.5, lh + 0.5);
+          }
+        }
+      };
 
       // 2. Extra stars outside the art, mostly faint.
-      for (let gy = 0; gy < GH; gy++) {
+      for (let gy = 0; gy < (day ? 0 : GH); gy++) {
         const inRows = gy >= oy && gy < oy + rows;
         for (let gx = 0; gx < GW; gx++) {
           if (inRows && gx >= ox && gx < ox + cols) continue;
@@ -170,29 +272,35 @@
           const tw = hash(gy, gx);
           const glyph = tw < 0.7 ? "░" : tw < 0.93 ? "▒" : "▓";
           const k = 0.5 + hash(gx + 7, gy) * 0.5;
-          ctx.fillStyle = `rgb(${Math.round(150 * k)},${Math.round(185 * k)},${Math.round(235 * k)})`;
-          ctx.fillText(glyph, gx * cw, gy * lh + lh / 2);
+          sctx.fillStyle = `rgb(${Math.round(150 * k)},${Math.round(185 * k)},${Math.round(235 * k)})`;
+          sctx.fillText(glyph, gx * cw, gy * lh + lh / 2);
         }
       }
 
+      // The far hills stand behind the tower, the near one covers its feet (see below).
+      ridge(15, 7, 1, day ? [222, 122, 132] : [24, 36, 62], day ? [255, 176, 140] : [34, 50, 78], 0, 70);
+      ridge(6, 5.5, 4, day ? [168, 84, 122] : [17, 30, 46], day ? [244, 140, 128] : [28, 48, 62], 0, 70);
+
       // 3. The art's own characters (not its sky), dissolving into the sky near its edges.
       const lights = [];
-      halo = [];
+      if (!day) halo = [];
       const bulbs = [];
       for (let ay = 0; ay < rows; ay++) for (let x = 0; x < cols; x++) if (art.rows[ay][x] === " ") bulbs.push([x, ay]);
       for (let ay = 0; ay < rows; ay++) {
         const row = art.rows[ay];
         const py = (oy + ay) * lh + lh / 2;
-        const vKeep = smooth((rows - 1 - ay) / FEATHER_Y);
         for (let x = 0; x < cols; x++) {
           const ch = row[x];
           const i = (ay * cols + x) * 4;
           if (isSky(ch, i, x, ay)) continue;
-          const keep = smooth(Math.min(x, cols - 1 - x) / FEATHER_X) * vKeep;
+          const loose = ch !== " " && !solid[ay * cols + x];   // stars and night glow
+          if (day && loose) continue;
+          const to = loose ? sctx : ctx;
+          const keep = smooth(Math.min(x, cols - 1 - x) / FEATHER_X);
           if (keep <= 0.02) continue;
           const px = (ox + x) * cw;
-          const base = skyAt(px, py);
-          const c = [0, 1, 2].map((j) => Math.round(base[j] + (colours[i + j] - base[j]) * keep));
+          const c = [colours[i], colours[i + 1], colours[i + 2]];
+          let alpha = keep;
           const rgb = `rgb(${c[0]},${c[1]},${c[2]})`;
           if (ch === " ") { lights.push([px, py]); continue; }
           // The photo's red glow around each light: the sky gets it with the red taken
@@ -201,29 +309,159 @@
           for (const [bx, by] of bulbs) d = Math.min(d, Math.hypot(x - bx, (ay - by) * 2));
           const w = smooth((1 - d / HALO_R) * 2.5), red = c[0] - c[1];
           if (w > 0 && red > 12) {
-            halo.push([px, py, ch, rgb]);
             const lum = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+            if (!day) halo.push([px, py, ch, rgb, lum]);
             // dim purple cells are red glow over the navy sky: fade them to the sky.
             // Anything else is steel (the crown, the lattice): keep it, minus the red cast.
-            if (lum < 120 && c[2] > c[1] + 8) for (let j = 0; j < 3; j++) c[j] = Math.round(c[j] + (base[j] - c[j]) * w);
+            if (lum < 120 && c[2] > c[1] + 8) alpha *= 1 - w;
             else { const g = [lum * 1.04, lum, lum * 0.97]; for (let j = 0; j < 3; j++) c[j] = Math.round(c[j] + (g[j] - c[j]) * w); }
           }
-          ctx.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
-          if (ch === "█") ctx.fillRect(px, py - lh / 2, cw + 0.5, lh + 0.5);   // solid steel / pole
-          else ctx.fillText(ch, px, py);
+          to.globalAlpha = alpha;
+          to.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
+          if (day && ch !== "█") {               // back the shades, or the bright sky shines through the steel
+            ctx.globalAlpha = alpha * 0.8;
+            ctx.fillRect(px, py - lh / 2, cw + 0.5, lh + 0.5);
+            ctx.globalAlpha = alpha;
+          }
+          if (ch === "█") to.fillRect(px, py - lh / 2, cw + 0.5, lh + 0.5);   // solid steel / pole
+          else to.fillText(ch, px, py);
         }
       }
 
+      ctx.globalAlpha = 1;
+      ridge(0, 4, 9, day ? [112, 58, 98] : [13, 25, 30], day ? [236, 128, 112] : [34, 62, 58], 5, GH);
+
       // 4. Blank cells are the brightest spots in the photo: the aviation lights.
       // The sky gets them as dark unlit bulbs; the overlay flashes them red (see pulse).
+      ctx.globalAlpha = 1;
       ctx.fillStyle = "rgb(58,16,14)";
       for (const [px, py] of lights) ctx.fillText("█", px, py);
-      lit = lights; litFs = fs; litDpr = dpr; litW = W; litH = H; litCw = cw; litLh = lh; litOx = ox; litOy = oy;
+      if (!day) lit = lights;
+      };
+      scene(sky, false);
+      scene(sunlit, true);
+      litFs = fs; litDpr = dpr; litW = W; litH = H; litCw = cw; litLh = lh; litOx = ox; litOy = oy;
+      paintLight();
     };
+
+    // The sky's colours, top to horizon, on the way from night to sunrise.
+    const rgbs = (list) => list.map((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)));
+    const FIRST_LIGHT = rgbs(["#161a3e", "#2b2459", "#56306f", "#9c4270", "#dc6252", "#ff9648"]);
+    const SUNRISE = rgbs(["#5a4a94", "#a862a8", "#ee7f9b", "#ff9d7d", "#ffc27a", "#ffe3a3"]);
+    const mix = (a, b, t) => a.map((v, j) => v + (b[j] - v) * t);
+    const ramp = (a, b) => smooth((daylight - a) / (b - a));   // 0 to 1 while daylight goes a to b
+    const show = (c, o) => { c.style.opacity = o; c.style.visibility = o > 0 ? "visible" : "hidden"; };
+    const paintLight = () => {
+      const { W, H, mobile, horizon, gx0, gy0, sunX, sunY, sunR, cw, lh } = geo;
+      const early = ramp(0, 0.45), late = ramp(0.4, 1), up = ramp(0.08, 0.96);
+      const y = sunY + (1 - up) * sunR * cw * 2.7;            // behind the hills until it is due
+
+      fctx.setTransform(field.width / W, 0, 0, field.height / H, 0, 0);
+      const vg = fctx.createLinearGradient(0, 0, 0, horizon);
+      for (let i = 0; i < 6; i++) {
+        const night = mix(skyTop, skyBottom, i / 5);
+        vg.addColorStop(i / 5, `rgb(${mix(mix(night, FIRST_LIGHT[i], early), SUNRISE[i], late).map(Math.round).join(",")})`);
+      }
+      fctx.globalCompositeOperation = "source-over";
+      fctx.fillStyle = vg;
+      fctx.fillRect(0, 0, W, H);
+      const radial = (x, y, r, rgb, a) => {
+        if (a <= 0) return;
+        const g = fctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, `rgba(${rgb.map(Math.round).join(",")},${a})`);
+        g.addColorStop(1, `rgba(${rgb.map(Math.round).join(",")},0)`);
+        fctx.fillStyle = g;
+        fctx.fillRect(0, 0, W, H);
+      };
+      const wide = W * (mobile ? 0.9 : 0.5);
+      radial(sunX, Math.min(y, horizon), wide * (0.5 + 0.5 * up), mix([255, 110, 60], [255, 226, 150], late), 0.85 * ramp(0.1, 0.8));
+      radial(sunX, y, sunR * cw * 2.2, mix([255, 150, 80], [255, 248, 214], late), 0.9 * ramp(0.3, 0.9));
+      fctx.globalCompositeOperation = "lighter";
+      radial(gx0, gy0, Math.max(W, H) * (mobile ? 0.55 : 0.5), [16, 22, 42], 0.55 * (1 - early));   // night glow at the tower
+
+      // The disc, one pixel per cell, carried up by a transform so it glides.
+      const dctx = sun.getContext("2d");
+      dctx.clearRect(0, 0, sun.width, sun.height);
+      dctx.fillStyle = `rgb(${mix(mix([255, 78, 44], [255, 206, 92], ramp(0.45, 0.85)), [255, 251, 232], ramp(0.75, 1)).map(Math.round).join(",")})`;
+      for (let row = 0; row < sun.height; row++) {
+        const dy = row * 2 - sunR, half = Math.round(Math.sqrt(Math.max(0, sunR * sunR - dy * dy)));
+        dctx.fillRect(sunR - half, row, half * 2, 1);
+      }
+      sun.style.cssText = `width:${sun.width * cw}px;height:${sun.height * lh}px;image-rendering:pixelated;`
+        + `transform:translate(${sunX - sunR * cw}px,${y - sun.height * lh / 2}px);`
+        + `clip-path:inset(0 0 ${Math.max(0, y + sun.height * lh / 2 - horizon)}px 0)`;
+
+      show(sun, daylight > 0 ? 1 : 0);
+      show(aurora, daylight < 0.4 ? 1 - ramp(0, 0.4) : ramp(0.45, 1));   // the aurora goes, then the clouds come
+      show(stars, 1 - ramp(0.05, 0.5));
+      show(sunlit, ramp(0.2, 0.9));
+      show(sky, 1 - ramp(0.9, 1));                             // stays solid under the sunlit one until that is whole
+    };
+
+    // The sunrise's clouds: long drifting banks, gold underneath, pink on top, in the same cells.
+    const noise = (x, y) => {
+      const xi = Math.floor(x), yi = Math.floor(y), fx = smooth(x - xi), fy = smooth(y - yi);
+      const top = hash(xi, yi) * (1 - fx) + hash(xi + 1, yi) * fx;
+      const low = hash(xi, yi + 1) * (1 - fx) + hash(xi + 1, yi + 1) * fx;
+      return top * (1 - fy) + low * fy;
+    };
+    const drawClouds = (now) => {
+      const w = aurora.width, h = aurora.height, t = now / 1000;
+      const im = actx.createImageData(w, h);
+      for (let y = 0; y < h; y++) {
+        const band = smooth(y / (h * 0.15)) * smooth((h - y) / (h * 0.2)), m = y / h;
+        for (let x = 0; x < w; x++) {
+          const n = noise(x * 0.016 - t * 0.02, y * 0.11) * 0.6 + noise(x * 0.05 - t * 0.035, y * 0.27 + 40) * 0.28
+            + noise(x * 0.14 - t * 0.05, y * 0.6 + 90) * 0.12;
+          const level = Math.min(4, Math.floor(smooth((n - 0.5) * 4.5) * band * 4 + hash(x, y) * 0.9));
+          if (level <= 0) continue;
+          const i = (y * w + x) * 4;
+          im.data[i] = 255;
+          im.data[i + 1] = 176 + 50 * m;
+          im.data[i + 2] = 196 - 30 * m;
+          im.data[i + 3] = level * 40;
+        }
+      }
+      actx.putImageData(im, 0, 0);
+    };
+
+    // Two slow curtains with a crisp lower edge, green fading up into violet, in the
+    // same four shade levels as the characters.
+    const drawAurora = (now) => {
+      const w = aurora.width, h = aurora.height, t = now / 1000;
+      const im = actx.createImageData(w, h);
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
+        for (const [foot, phase, gain] of [[0.56, 0, 1], [0.38, 2.4, 0.6]]) {
+          const edge = h * (foot + 0.13 * Math.sin(u * 5 + phase + t * 0.11) + 0.05 * Math.sin(u * 13 - phase - t * 0.17));
+          const patch = smooth(0.55 + 0.55 * Math.sin(u * 4.2 + phase * 2 - t * 0.08));
+          const ray = 0.6 + 0.25 * Math.sin(u * 70 + 3 * Math.sin(u * 9 + t * 0.2) + t * 0.5) + 0.15 * Math.sin(u * 163 - t * 0.7);
+          const tall = h * (0.2 + 0.14 * ray);
+          for (let y = 0; y < Math.min(h, edge + 5); y++) {
+            const up = edge - y;
+            const v = gain * patch * ray * (up < 0 ? 1 + up / 5 : Math.exp(-up / tall)) * smooth(y / (h * 0.2));
+            const level = Math.min(4, Math.floor(v * 5 + hash(x, y)));   // dithered to ░▒▓█
+            if (level <= 0) continue;
+            const i = (y * w + x) * 4, m = smooth(up / (h * 0.5));
+            // where the curtains overlap, mix their colours by strength and add their light
+            const a = level * 26, was = im.data[i + 3], k = a / (a + was);
+            im.data[i] += (60 + 90 * m - im.data[i]) * k;
+            im.data[i + 1] += (235 - 145 * m - im.data[i + 1]) * k;
+            im.data[i + 2] += (150 + 80 * m - im.data[i + 2]) * k;
+            im.data[i + 3] = Math.min(130, a + was * 0.7);
+          }
+        }
+      }
+      actx.putImageData(im, 0, 0);
+    };
+    skyCode = drawAurora.toString();
 
     const pulse = (now) => {
       // only while the hero is on screen
       if (lit.length && window.scrollY < hero.offsetHeight) {
+        const day = daylight >= 0.4;
+        // ~15 fps is plenty for the aurora, the clouds barely move
+        if (now - auroraAt > (day ? 200 : 66) || day !== wasDay) { auroraAt = now; wasDay = day; (day ? drawClouds : drawAurora)(now); }
         const k = beacon(now);
         gctx.setTransform(litDpr, 0, 0, litDpr, 0, 0);
         gctx.clearRect(0, 0, litW, litH);
@@ -232,7 +470,7 @@
 
         // Now and then a meteor: an ASCII streak across the upper sky.
         if (!nextMeteor) nextMeteor = now + 2500 + Math.random() * 3000;
-        if (now > nextMeteor) {
+        if (now > nextMeteor && !daylight) {
           nextMeteor = now + 4000 + Math.random() * 8000;
           const side = Math.random() < 0.5 ? -1 : 1;           // falling left or right
           const ang = (20 + Math.random() * 20) * Math.PI / 180;
@@ -276,11 +514,14 @@
           gctx.font = `${litFs}px "JetBrains Mono", ui-monospace, monospace`;
           gctx.globalAlpha = k;
           gctx.shadowBlur = 0;
-          for (const [px, py, ch, rgb] of halo) {
+          for (const [px, py, ch, rgb, lum] of halo) {
+            // dim glow belongs to the night sky; on a bright one it would be a smudge
+            gctx.globalAlpha = lum < 120 ? k * (1 - ramp(0, 0.15)) : k;
             gctx.fillStyle = rgb;
             if (ch === "█") gctx.fillRect(px, py - litLh / 2, litCw + 0.5, litLh + 0.5);
             else gctx.fillText(ch, px, py);
           }
+          gctx.globalAlpha = k;
           gctx.shadowColor = RED;
           gctx.shadowBlur = litFs * (1.5 + 3 * k);
           gctx.fillStyle = "#ff2a1f";
@@ -305,316 +546,646 @@
       octx.drawImage(img, 0, 0);
       colours = octx.getImageData(0, 0, cols, rows).data;
       analyse();
+      findSolid();
       draw();
       requestAnimationFrame(pulse);
+      followers.push(() => { paintLight(); if (still) pulse(0); });
     });
     let t = 0;
-    window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(draw, 100); });
+    window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => { draw(); if (still) pulse(0); }, 100); });
   }
 
-  // ---- The name, as block-shade ASCII ----
-  // "Axel0n" is drawn in Satoshi Black on a hidden canvas, sampled on a character
-  // grid and turned into the same shade characters as the tower (░▒▓█). Painted
-  // white at the top fading to the tower's red at the bottom, with the 0 lit red
-  // like its beacons, with a slash through the 0.
+  // ---- The name, written in the code that draws the aurora ----
+  // "Axel0n" is set in Satoshi Black with a slashed 0 and sampled on a character grid. The
+  // grid is filled with the source of drawAurora, line by line, slowly scrolling; a light
+  // moving over the rounded letters gives each character its shade.
   const nameCanvas = document.getElementById("name-art");
   const nameEl = nameCanvas && nameCanvas.parentElement;
   if (nameCanvas && nameEl) {
-    const TEXT = "Axel0n", ZERO_AT = 4;
-    const SHADES = [" ", "░", "▒", "▓", "█"];
-    const COLS = 96;                       // grid width of the whole word
     const nctx = nameCanvas.getContext("2d");
-    let grid = null;                       // { cols, rows, cells: [{ x, y, ch, zero }] }
+    const code = (skyCode || String(window.requestAnimationFrame)).replace(/\/\/[^\n]*/g, "").replace(/\s+/g, "");
+    let pics = null, grid = null;
 
-    const sample = () => {
-      // Rasterise big, then measure ink per grid cell (cells are twice as tall as wide).
-      const PX = 240;
-      const c = document.createElement("canvas");
-      const g = c.getContext("2d");
-      g.font = `900 ${PX}px Satoshi, sans-serif`;
-      const wAll = Math.ceil(g.measureText(TEXT).width);
-      const x0 = g.measureText(TEXT.slice(0, ZERO_AT)).width;
-      const x1 = g.measureText(TEXT.slice(0, ZERO_AT + 1)).width;
-      const m = g.measureText(TEXT);
-      const asc = Math.ceil(m.actualBoundingBoxAscent), desc = Math.ceil(m.actualBoundingBoxDescent);
-      c.width = wAll + 8; c.height = asc + desc + 8;
-      g.font = `900 ${PX}px Satoshi, sans-serif`;
-      g.fillStyle = "#fff";
-      g.textBaseline = "alphabetic";
-      g.fillText(TEXT, 4, asc + 4);
-      // A slash through the 0, like a programmer's zero.
-      const z = g.measureText("0");
-      const zh = z.actualBoundingBoxAscent;
-      const zcx = 4 + (x0 + x1) / 2, zcy = asc + 4 - zh / 2;
-      const dx = (x1 - x0) * 0.2, dy = zh * 0.33;
-      g.strokeStyle = "#fff";
-      g.lineWidth = PX * 0.085;
+    // the word as a picture, sharp for its shape and blurred for its relief
+    const picture = (blur) => {
+      const PX = 240, c = document.createElement("canvas"), g = c.getContext("2d"), font = `900 ${PX}px Satoshi, sans-serif`;
+      g.font = font;
+      const m = g.measureText("Axel0n"), x0 = g.measureText("Axel").width, x1 = g.measureText("Axel0").width;
+      const up = m.actualBoundingBoxAscent;
+      c.width = Math.ceil(m.width) + 8;
+      c.height = Math.ceil(up) + 12;
+      g.font = font;
+      g.fillStyle = g.strokeStyle = "#fff";
+      g.fillText("Axel0n", 2, up + 4);
+      const cx = 2 + (x0 + x1) / 2, cy = up / 2 + 5;
+      g.lineWidth = 19;
       g.lineCap = "round";
       g.beginPath();
-      g.moveTo(zcx - dx, zcy + dy);
-      g.lineTo(zcx + dx, zcy - dy);
+      g.moveTo(cx - 26, cy + 52);
+      g.lineTo(cx + 26, cy - 52);
       g.stroke();
-      const data = g.getImageData(0, 0, c.width, c.height).data;
-
-      const cell = c.width / COLS, cellH = cell * 2;
-      const rowsN = Math.ceil(c.height / cellH);
-      const cells = [];
-      for (let y = 0; y < rowsN; y++) {
-        for (let x = 0; x < COLS; x++) {
+      // blurred by scaling down and up again, which every browser can do
+      if (blur) {
+        const small = document.createElement("canvas");
+        small.width = Math.round(c.width / blur);
+        small.height = Math.round(c.height / blur);
+        small.getContext("2d").drawImage(c, 0, 0, small.width, small.height);
+        g.clearRect(0, 0, c.width, c.height);
+        g.drawImage(small, 0, 0, c.width, c.height);
+      }
+      return { w: c.width, h: c.height, x0, x1, px: g.getImageData(0, 0, c.width, c.height).data };
+    };
+    const sample = (pic, cols, rows, cell) => {
+      const out = [];
+      for (let y = 0; y < rows; y++) {
+        for (let x = 0; x < cols; x++) {
           let ink = 0, n = 0;
-          for (let py = Math.floor(y * cellH); py < Math.min(c.height, (y + 1) * cellH); py += 2) {
-            for (let px = Math.floor(x * cell); px < Math.min(c.width, (x + 1) * cell); px += 2) {
-              ink += data[(py * c.width + px) * 4 + 3]; n++;
-            }
+          for (let py = Math.floor(y * cell * 2); py < Math.min(pic.h, (y + 1) * cell * 2); py += 2) {
+            for (let px = Math.floor(x * cell); px < Math.min(pic.w, (x + 1) * cell); px += 2) { ink += pic.px[(py * pic.w + px) * 4 + 3]; n++; }
           }
-          const v = n ? ink / n / 255 : 0;
-          const level = v > 0.82 ? 4 : v > 0.55 ? 3 : v > 0.3 ? 2 : v > 0.1 ? 1 : 0;
-          if (!level) continue;
-          const cx = (x + 0.5) * cell - 4;
-          cells.push({ x, y, ch: SHADES[level], zero: cx >= x0 && cx < x1 });
+          out.push(n ? ink / n / 255 : 0);
         }
       }
-      grid = { cols: COLS, rows: rowsN, cells };
+      return out;
+    };
+    const fit = () => {
+      const phone = window.innerWidth <= 820;
+      const width = window.innerWidth > 1200 ? 620 : Math.min(nameEl.parentElement.clientWidth, 560);
+      const cols = phone ? 70 : 96;                 // fewer on a phone, so the code stays readable
+      if (!grid || grid.cols !== cols) {
+        const cell = pics[0].w / cols, rows = Math.ceil(pics[0].h / cell / 2);
+        const soft = sample(pics[1], cols, rows, cell), at = (x, y) => (x < 0 || y < 0 || x >= cols || y >= rows ? 0 : soft[y * cols + x]);
+        const cells = [];
+        sample(pics[0], cols, rows, cell).forEach((ink, i) => {
+          if (ink < 0.35) return;
+          const x = i % cols, y = Math.floor(i / cols), mid = (x + 0.5) * cell;
+          cells.push({ x, y, dx: at(x - 1, y) - at(x + 1, y), dy: at(x, y - 1) - at(x, y + 1), zero: mid > pics[0].x0 && mid < pics[0].x1 });
+        });
+        grid = { cols, rows, cells };
+      }
+      grid.cw = width / cols;
+      const w = width, h = grid.rows * grid.cw * 2, dpr = Math.min(window.devicePixelRatio || 1, 3);
+      nameCanvas.style.width = `${w}px`;
+      nameCanvas.style.height = `${h}px`;
+      nameCanvas.width = Math.round(w * dpr);
+      nameCanvas.height = Math.round(h * dpr);
+      nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      nctx.font = `700 ${grid.cw / 0.6 * 1.08}px "JetBrains Mono", ui-monospace, monospace`;
+      nctx.textBaseline = "middle";
     };
 
-    // Each cell flickers through random glyphs, then locks; the sweep runs left to right
-    // and the slashed 0 locks last, with a flash.
-    const NOISE = "░▒▓█<>/\|=+*#%01";
-    let t0 = 0, introDone = still;
-    const lockAt = (c) => c.zero ? 1150 + c.y * 12 : (c.x / grid.cols) * 900 + hash01(c.x, c.y) * 350;
-    const hash01 = (x, y) => { const h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return h - Math.floor(h); };
-
-    const paint = (now = performance.now()) => {
-      if (!grid) return;
-      const t = introDone ? Infinity : now - t0;
-      const maxW = Math.min(nameEl.parentElement.clientWidth, 560);
-      const fs = maxW / (grid.cols * 0.6);
-      const cw = fs * 0.6, lh = fs * 1.2;
-      const dpr = Math.min(window.devicePixelRatio || 1, 3);
-      const w = grid.cols * cw, h = grid.rows * lh;
-      if (nameCanvas.width !== Math.round(w * dpr)) {
-        nameCanvas.style.width = `${w}px`;
-        nameCanvas.style.height = `${h}px`;
-        nameCanvas.width = Math.round(w * dpr);
-        nameCanvas.height = Math.round(h * dpr);
+    // shade and light for the letters and for the 0, by night and at sunrise
+    const NIGHT = [[[92, 112, 152], [255, 253, 246]], [[150, 46, 50], [255, 104, 84]]];
+    const DAY = [[[150, 70, 108], [40, 8, 52]], [[214, 80, 80], [170, 8, 26]]];
+    const INTRO_MS = 1700;
+    let t0 = 0;
+    const paint = (now) => {
+      const { cols, rows, cw, cells } = grid;
+      nctx.clearRect(0, 0, cols * cw, rows * cw * 2);
+      const turn = Math.min(1, Math.max(0, (daylight - 0.45) / 0.2));   // quick, so the name never sinks into the sky
+      const lx = Math.cos(now / 2600), shift = still ? 0 : Math.floor(now / 220);
+      const front = still ? Infinity : (now - t0) / INTRO_MS * (cols + 16);   // the light that writes it, left to right
+      for (const { x, y, dx, dy, zero } of cells) {
+        const behind = front - x - y * 0.6;
+        const waiting = behind < 0;
+        let lum = Math.min(1, Math.max(0, 0.52 + (dx * lx - dy * 0.75) * 1.6));
+        if (waiting) lum = 0; else if (behind < 10) lum += (1 - lum) * (1 - behind / 10);
+        const ch = waiting ? ".,:;"[(x * 7 + y * 13) % 4] : code[(y * 131 + x + shift) % code.length];
+        const [nLo, nHi] = NIGHT[+zero], [dLo, dHi] = DAY[+zero];
+        const rgb = [0, 1, 2].map((j) => {
+          const n = nLo[j] + (nHi[j] - nLo[j]) * lum, d = dLo[j] + (dHi[j] - dLo[j]) * lum;
+          return Math.round(n + (d - n) * turn);
+        });
+        nctx.fillStyle = `rgb(${rgb.join(",")})`;
+        nctx.fillText(ch, x * cw, (y * 2 + 1) * cw);
       }
-      nctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      nctx.clearRect(0, 0, w, h);
-      nctx.font = `${fs}px "JetBrains Mono", ui-monospace, monospace`;
-      nctx.textBaseline = "middle";
-      for (const cell of grid.cells) {
-        const { x, y, zero } = cell;
-        let ch = cell.ch;
-        const at = t === Infinity ? 0 : lockAt(cell);
-        if (t < at - 320) continue;                      // not reached yet
-        if (t < at) {                                    // scrambling
-          ch = NOISE[(Math.floor(t / 45) * 7 + x * 13 + y * 31) % NOISE.length];
-          nctx.shadowBlur = 0;
-          nctx.fillStyle = (x + y + Math.floor(t / 45)) % 5 ? "#5b2a26" : "#ff4a3d";
-          nctx.fillText(ch, x * cw, y * lh + lh / 2);
-          continue;
-        }
-        const flash = zero && t - at < 400 ? 1 - (t - at) / 400 : 0;
-        const v = y / Math.max(1, grid.rows - 1);
-        // white like the tower's steel, a little dimmer towards the bottom
-        const r = zero ? 255 : 244 - v * 40, g = zero ? 70 + (1 - v) * 30 + flash * 150 : 241 - v * 42, b = zero ? 58 + (1 - v) * 20 + flash * 140 : 233 - v * 44;
-        nctx.fillStyle = `rgb(${r | 0},${g | 0},${b | 0})`;
-        if (zero) { nctx.shadowColor = "#ff4a3d"; nctx.shadowBlur = fs * (1.2 + 3 * flash); } else nctx.shadowBlur = 0;
-        nctx.fillText(ch, x * cw, y * lh + lh / 2);
-      }
-      nctx.shadowBlur = 0;
     };
 
     const fontsReady = document.fonts
-      ? Promise.all([
-          document.fonts.load("900 100px Satoshi"),
-          document.fonts.load('12px "JetBrains Mono"', "░▒▓█"),
-        ]).catch(() => {})
+      ? Promise.all([document.fonts.load("900 100px Satoshi"), document.fonts.load('700 12px "JetBrains Mono"')]).catch(() => {})
       : Promise.resolve();
     fontsReady.then(() => {
-      sample();
-      t0 = performance.now();
+      pics = [picture(0), picture(14)];
       nameEl.classList.add("drawn");
+      fit();
+      t0 = performance.now();
+      let last = -Infinity;
       const loop = (now) => {
-        if (now - t0 > 1700) introDone = true;
-        paint(now);
-        if (!introDone) requestAnimationFrame(loop);
+        // ~15 fps is enough once it is written, and only while it is on screen
+        const gap = now - t0 < INTRO_MS + 300 || dawning ? 30 : 66;
+        if (now - last > gap && window.scrollY < nameEl.offsetTop + nameEl.offsetHeight + 80) { last = now; paint(now); }
+        requestAnimationFrame(loop);
       };
-      if (still) paint(); else requestAnimationFrame(loop);
+      if (still) paint(0); else requestAnimationFrame(loop);
       let rt = 0;
-      window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => paint(), 100); });
+      window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { fit(); paint(still ? 0 : performance.now()); }, 100); });
+      if (still) followers.push(() => paint(0));
     });
   }
 
-  // ---- cards fade in as they scroll into view, and each card's visual starts then ----
+  // ---- The work cards' visuals ----
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  // a bar of eighth-blocks, `f` of `w` cells, padded to `w`
-  const bar = (f, w) => {
-    const e = Math.round(Math.max(0, Math.min(1, f)) * w * 8);
-    return ("█".repeat(e >> 3) + (e & 7 ? "▏▎▍▌▋▊▉"[(e & 7) - 1] : "")).padEnd(w);
-  };
   // calls frame(t) with t from 0 to 1 over `ms`, then done(); reduced motion jumps to the end
   const play = (ms, frame, done) => {
     if (reduced) { frame(1); if (done) done(); return; }
     const t0 = performance.now();
     const step = (now) => {
-      const t = Math.min(1, (now - t0) / ms);
+      const t = Math.min(1, Math.max(0, (now - t0) / ms));
       frame(t);
       if (t < 1) requestAnimationFrame(step); else if (done) done();
     };
     requestAnimationFrame(step);
   };
-  // click to replay, once a run has finished
-  const replayable = (el, run) => {
-    const go = () => { el.classList.remove("done"); run(() => el.classList.add("done")); };
-    el.addEventListener("click", () => { if (el.classList.contains("done")) go(); });
-    go();
+  const ease = (t) => { const v = Math.min(1, Math.max(0, t)); return v * v * (3 - 2 * v); };
+  // A canvas that stays sharp and in the page's colours: returns paint(), which redraws it.
+  const picture = (el, draw) => {
+    const ctx = el.getContext("2d");
+    const paint = () => {
+      const w = el.clientWidth, h = el.clientHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (!w) return;
+      if (el.width !== Math.round(w * dpr) || el.height !== Math.round(h * dpr)) {
+        el.width = Math.round(w * dpr);
+        el.height = Math.round(h * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      ctx.globalAlpha = 1;
+      const css = getComputedStyle(el);
+      draw(ctx, w, h, (name) => css.getPropertyValue(`--${name}`));
+    };
+    new ResizeObserver(paint).observe(el);
+    followers.push(paint);
+    return paint;
   };
+  // runs frame(ms since the last one) only while the card can be seen
+  const whileSeen = (el, frame) => {
+    const card = el.closest(".card");
+    let near = false, going = false, last = 0;
+    const step = (now) => {
+      if (!near) { going = false; return; }
+      if (!card.inert) frame(Math.min(100, Math.max(0, now - last)));
+      last = now;
+      requestAnimationFrame(step);
+    };
+    new IntersectionObserver(([e]) => {
+      near = e.isIntersecting;
+      if (near && !going) { going = true; last = performance.now(); requestAnimationFrame(step); }
+    }).observe(el);
+  };
+  const label = (ctx, text, x, y, colour, size = 14, align = "left") => {
+    ctx.font = `400 ${size}px Allo, system-ui, sans-serif`;
+    ctx.textAlign = align;
+    ctx.fillStyle = colour;
+    ctx.fillText(text, x, y);
+  };
+  const MB = (bytes) => (bytes / 1e6).toFixed(1);
 
   const VIZ = {
-    // Implode: a race on the 190 MB corpus; bars fill at each tool's real encode speed.
-    race(el) {
-      const rows = [["zstd -19", 31.2, 110.8], ["zstd -22", 31.0, 350.5], ["implode", 28.0, 109.2]];
-      const SPAN = 350.5, W = 22;
-      replayable(el, (done) => play(7000, (t) => {
-        const clock = t * SPAN;
-        const lines = [`compressing 190 MB corpus   <i>${String(Math.round(clock)).padStart(3)} s</i>`, ""];
-        for (const [name, size, time] of rows) {
-          const p = Math.min(1, clock / time);
-          const me = name === "implode";
-          lines.push(`${name.padEnd(9)} <b class="bar${me ? "" : " dim"}">${bar(p * size / 31.2, W)}</b> ${(p * size).toFixed(1).padStart(4)} MB  ${
-            p < 1 ? `${String(Math.round(clock)).padStart(3)} s` : `<i>${String(Math.round(time)).padStart(3)} s ✓</i>`}`);
-        }
-        lines.push("", t < 1 ? "" : `implode: <i>9.8% smaller, 3.2× faster</i> than -22  <u>↻</u>`);
-        el.innerHTML = lines.join("\n");
-      }, done));
+    // Implode: its 22 benchmark files, widths to scale, each crushed for as long as it really
+    // took (15 times faster here). Rows of implode-bench.json: file, bytes, then bytes and
+    // seconds for implode, then for zstd -22.
+    crush(el) {
+      fetch("implode-bench.json").then((r) => r.json()).then((files) => {
+        const total = files.reduce((a, f) => a + f[1], 0);
+        const tools = [["implode", 2, "red"], ["zstd -22", 4, "dim"]].map(([name, at, ink]) => ({
+          name, at, ink, secs: files.reduce((a, f) => a + f[at + 1], 0),
+        }));
+        const longest = Math.max(...tools.map((t) => t.secs));
+        let clock = longest;
+        const paint = picture(el, (ctx, w, h, css) => {
+          tools.forEach(({ name, at, ink, secs }, row) => {
+            const top = row * h / 2, y = top + 26, tall = h / 2 - 58;
+            let x = 0, start = 0, out = 0, busy = null;
+            for (const f of files) {
+              const done = ease((clock - start) / f[at + 1]);
+              const size = f[1] + (f[at] - f[1]) * done, wide = size / total * w;
+              const crushing = done > 0 && done < 1;
+              ctx.fillStyle = css(done > 0 ? ink : "raw");
+              ctx.globalAlpha = crushing ? 0.65 : 1;
+              ctx.fillRect(x, y, Math.max(0.6, wide - (wide > 3 ? 1 : 0)), tall);
+              if (crushing) busy = f;
+              start += f[at + 1];
+              x += wide;
+              out += size;
+            }
+            ctx.globalAlpha = 1;
+            label(ctx, name, 0, top + 16, css("fg"), 15);
+            label(ctx, `${Math.min(clock, secs).toFixed(0)} s`, w, top + 16, css("dim"), 14, "right");
+            label(ctx, `${MB(out)} MB`, 0, y + tall + 19, css("fg"), 14);
+            if (busy) label(ctx, busy[0], w, y + tall + 19, css("dim"), 13, "right");
+          });
+        });
+        let running = false;
+        const run = () => {
+          if (running) return;
+          running = true;
+          play(longest / 15 * 1000, (t) => { clock = t * longest; paint(); }, () => { running = false; });
+        };
+        el.addEventListener("click", run);
+        run();
+      }).catch(() => { /* the numbers are in the text beside it */ });
     },
 
-    // Voidex: the 100 test files, filled in one by one; red where Voidex won.
-    waffle(el) {
-      const WON = 89;
-      replayable(el, (done) => play(2600, (t) => {
-        const n = Math.round(t * 100);
-        const lines = [];
-        for (let r = 0; r < 10; r++) {
-          let row = "";
-          for (let c = 0; c < 10; c++) {
-            const i = r * 10 + c;
-            row += i >= n ? `<b class="bar dim">·</b> ` : i < WON ? `<b class="bar">■</b> ` : `<b class="bar dim">■</b> `;
+    // Voidex: a desktop with files to drag. Near the right edge its drawer (Dropzone.tsx)
+    // slides out; dropping a file there leaves a .vdx beside it. If nobody drags, it shows
+    // how once.
+    desk(el) {
+      const zone = el.querySelector(".zone"), hand = el.querySelector(".hand"), files = [...el.querySelectorAll(".file")];
+      let drag = null, touched = false;
+      const inDesk = (e) => { const b = el.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
+      const lift = (file, x, y) => {
+        const ghost = file.cloneNode(true);
+        ghost.classList.add("ghost");
+        el.append(ghost);
+        drag = { file, ghost, dx: file.offsetLeft - x, dy: file.offsetTop - y };
+      };
+      const move = (x, y) => {
+        drag.ghost.style.left = `${x + drag.dx}px`;
+        drag.ghost.style.top = `${y + drag.dy}px`;
+        const b = el.getBoundingClientRect(), z = zone.getBoundingClientRect();
+        el.classList.toggle("open", x > b.width * 0.48);
+        el.classList.toggle("over", el.classList.contains("open") && x > b.width - zone.offsetWidth - 36
+          && y > z.top - b.top - 8 && y < z.bottom - b.top + 8);
+      };
+      const drop = () => {
+        const { file, ghost } = drag, caught = el.classList.contains("over");
+        drag = null;
+        ghost.classList.add(caught ? "taken" : "missed");
+        if (!caught) { ghost.style.left = `${file.offsetLeft}px`; ghost.style.top = `${file.offsetTop}px`; }
+        setTimeout(() => ghost.remove(), 260);
+        setTimeout(() => el.classList.remove("open", "over"), caught ? 320 : 0);
+        if (!caught) return;
+        const made = file.nextElementSibling;
+        made.classList.remove("made");
+        setTimeout(() => made.classList.add("made"), 1000);
+      };
+      for (const file of files) {
+        file.addEventListener("pointerdown", (e) => {
+          if (drag) return;
+          touched = true;
+          file.setPointerCapture(e.pointerId);
+          lift(file, ...inDesk(e));
+          move(...inDesk(e));
+        });
+        file.addEventListener("pointermove", (e) => { if (drag && touched) move(...inDesk(e)); });
+        for (const end of ["pointerup", "pointercancel"]) file.addEventListener(end, () => { if (drag && touched) drop(); });
+      }
+      if (reduced) { el.classList.add("open"); files[0].nextElementSibling.classList.add("made"); return; }
+      // the demonstration: a pointer comes in, picks up the first file and takes it over
+      const at = (x, y) => { hand.style.transform = `translate(${x}px,${y}px)`; };
+      const path = (ms, a, b, also, done) => play(ms, (t) => {
+        if (touched) return;
+        const k = ease(t), x = a[0] + (b[0] - a[0]) * k, y = a[1] + (b[1] - a[1]) * k - Math.sin(Math.PI * k) * 16;
+        at(x, y);
+        if (also) move(x, y);
+      }, () => { if (touched) hand.classList.remove("shown"); else done(); });
+      setTimeout(() => {
+        if (touched) return;
+        const f = files[0], from = [f.offsetLeft + f.offsetWidth / 2, f.offsetTop + 26];
+        const rest = [el.clientWidth * 0.46, el.clientHeight * 0.82];
+        const to = [el.clientWidth - 30 - zone.offsetWidth / 2, el.clientHeight / 2 + 46];
+        at(...rest);
+        hand.classList.add("shown");
+        path(700, rest, from, false, () => {
+          lift(f, ...from);
+          path(1300, from, to, true, () => setTimeout(() => {
+            if (touched) return;
+            drop();
+            path(900, to, rest, false, () => hand.classList.remove("shown"));
+          }, 450));
+        });
+      }, 700);
+    },
+
+    // SEC: the same archive recompressed both ways. Every grain is 50 MB of unpacked data.
+    grains(el) {
+      const N = 100, LONG = 9000, SHORT = 5600, G = 5, TRIP = 520, WAIT = 260;
+      let clock = reduced ? LONG * 0.48 : 0;
+      const paint = picture(el, (ctx, w, h, css) => {
+        const mid = w / 2, lane = h / 2;
+        const archive = (x, y, share, text, ink) => {
+          ctx.strokeStyle = css("dim");
+          ctx.strokeRect(x + 0.5, y + 0.5, 34, 44);
+          ctx.fillStyle = css(ink);
+          ctx.fillRect(x + 3, y + 3 + 39 * (1 - share), 29, 39 * share);
+          label(ctx, text, x < mid ? x : x + 35, y + 62, css("dim"), 13, x < mid ? "left" : "right");
+        };
+        const fly = (k, x0, y0, x1, y1) => {
+          const t = ease(k);
+          ctx.fillRect(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t - Math.sin(Math.PI * t) * 12, G - 1, G - 1);
+        };
+        const since = (from) => Math.min(1, Math.max(0, (clock - from) / TRIP));
+        ["With a temp file", "With sec"].forEach((title, row) => {
+          const y = row * lane + 30, base = y + 45, ink = row ? "red" : "fg";
+          label(ctx, title, 0, y - 13, css("fg"), 15);
+          let left = 0, landed = 0, written = 0;
+          ctx.fillStyle = css(ink);
+          for (let i = 0; i < N; i++) {
+            const jitter = Math.sin(i * 12.9) * 9;
+            // the heap's slot for this grain, or one of sec's four buffers
+            const sx = row ? mid - 2 * (G + 5) + (i % 4) * (G + 5) : mid - 5 * G + (i % 10) * G;
+            const sy = row ? y + 20 : base - G - Math.floor(i / 10) * G;
+            const t0 = row ? i / N * (SHORT - 2 * TRIP - WAIT) : i / N * LONG * 0.42;
+            const t1 = row ? t0 + TRIP + WAIT : LONG * 0.5 + (N - 1 - i) / N * LONG * 0.42;
+            const a = since(t0), b = since(t1);
+            if (a > 0) left++;
+            if (a >= 1) written++;
+            if (b >= 1) { landed++; continue; }
+            if (a <= 0) continue;
+            if (b > 0) fly(b, sx, sy, w - 20, y + 20 + jitter);
+            else if (a < 1) fly(a, 16, y + 20 + jitter, sx, sy);
+            else ctx.fillRect(sx, sy, G - 1, G - 1);
           }
-          const side = ["", `  <i>${String(Math.min(n, WON)).padStart(2)}</i> smaller`, "  than winrar", "",
-            `  <b class="bar dim">■</b> winrar`, "  smaller or", "  equal", "", t < 1 ? "" : "  53.0 → <i>50.1 MB</i>", t < 1 ? "" : "  total  <u>↻</u>"][r];
-          lines.push(row + side);
-        }
-        el.innerHTML = lines.join("\n");
-      }, done));
+          archive(0, y, 0.85 * (1 - left / N), "old.tar.gz", "raw");
+          archive(w - 36, y, 0.6 * landed / N, "new.tar.zst", ink);
+          label(ctx, row ? "nothing on disk" : `${(written / N * 5).toFixed(1)} GB to disk`, mid, y + 62, css(row ? "dim" : "fg"), 13, "center");
+        });
+      });
+      paint();
+      if (!reduced) whileSeen(el, (ms) => { clock = (clock + ms) % (LONG + 2500); paint(); });
     },
 
-    // SEC: the same 5 GB recompression done two ways, looping.
-    pipe(el) {
-      const run = () => play(5000, (t) => {
-        const gb = (t * 5).toFixed(1);
-        const tick = Math.floor(t * 40);
-        // the pool's four buffers fill and drain as the two threads trade them
-        const pool = [0, 1, 2, 3].map((k) => (t < 1 && ((tick * 7 + k * 13) % 5) < 3 ? `<b class="bar">█</b>` : `<b class="bar dim">░</b>`)).join("");
-        el.innerHTML = [
-          `recompress 5 GB .tar.gz → .tar.zst  <i>${String(Math.round(t * 100)).padStart(3)}%</i>`,
-          "",
-          `                     temp written to disk`,
-          `naive  gz ─▶ disk ─▶ zst  <b class="bar dim">${bar(t, 10)}</b> ${gb.padStart(3)} GB`,
-          `sec    gz ─▶ ${pool} ─▶ zst  ${"".padEnd(10)}   <i>0 B</i>`,
-          "",
-          t < 1 ? "" : `<i>5 GB of writes skipped</i>`,
-        ].join("\n");
-      }, () => { if (!reduced) setTimeout(run, 2200); });
-      run();
+    // UsageRings: the widget itself is in the page; only its countdown needs running.
+    widget(el) {
+      const out = el.querySelector("[data-reset]"), end = Date.now() + (3 * 60 + 12) * 60000;
+      const tick = () => {
+        const m = Math.max(1, Math.round((end - Date.now()) / 60000));
+        out.textContent = m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;   // as ResetText in the app
+      };
+      tick();
+      setInterval(tick, 30000);
     },
 
-    // Mapa: Slovakia appearing out of its 10 378 transmitter sites.
+    // Mapa: a signal leaves Kamzik and every site lights up as it passes. Hover reads the
+    // nearest named site, a click transmits from there.
     map(el) {
-      const ctx = el.getContext("2d");
-      const colour = (name) => /Mobil/.test(name) ? "#6b6962" : /Rozhlas|TV/.test(name) ? "#ff4a3d" : "#7fb3d5";
+      const say = el.parentElement.querySelector(".legend"), idle = say.innerHTML;
       fetch("map-points.json").then((r) => r.json()).then((layers) => {
-        const pts = [];
-        for (const l of layers) for (const p of l.pts) pts.push([p[0], p[1], colour(l.name)]);
-        // broadcast and other sites on top of the grey mobile mesh, each group in random order
-        const rank = (c) => (c === "#6b6962" ? 0 : 1);
-        pts.sort((a, b) => rank(a[2]) - rank(b[2]) || Math.sin(a[0] * 999 + a[1] * 7) - Math.sin(b[0] * 999 + b[1] * 7));
-        const LON0 = 16.75, LON1 = 22.65, LAT0 = 47.65, LAT1 = 49.65, K = Math.cos(48.7 * Math.PI / 180);
-        let drawn = 0, sx = 1, w = 0, h = 0;
-        const setup = () => {
-          const dpr = Math.min(window.devicePixelRatio || 1, 3);
-          w = el.clientWidth; h = el.clientHeight;
-          el.width = Math.round(w * dpr); el.height = Math.round(h * dpr);
-          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-          sx = Math.min(w / ((LON1 - LON0) * K), h / (LAT1 - LAT0));
-          drawn = 0;
-        };
-        const drawTo = (n) => {
-          const ox = (w - (LON1 - LON0) * K * sx) / 2, oy = (h - (LAT1 - LAT0) * sx) / 2;
-          for (; drawn < n; drawn++) {
-            const [lon, lat, c] = pts[drawn];
-            ctx.fillStyle = c;
-            ctx.globalAlpha = c === "#6b6962" ? 0.7 : 1;
-            const r = c === "#6b6962" ? 1 : 1.6;
-            ctx.beginPath();
-            ctx.arc(ox + (lon - LON0) * K * sx, oy + (LAT1 - lat) * sx, r, 0, 7);
-            ctx.fill();
+        const K = Math.cos(48.7 * Math.PI / 180), FAR = 4.1;
+        const sites = layers.flatMap((l) => l.pts.map(([lon, lat, name, info]) => ({
+          x: lon * K, y: lat, name, info, ink: /Mobil/.test(l.name) ? "dim" : /Rozhlas|TV/.test(l.name) ? "red" : "other",
+        }))).sort((a, b) => (a.ink !== "dim") - (b.ink !== "dim"));   // the named ones on top
+        let from = { x: 17.095 * K, y: 48.183 }, reach = 0, lit = false, over = null, run = 0;
+        let sx = 1, ox = 0, oy = 0;
+        const paint = picture(el, (ctx, w, h, css) => {
+          sx = Math.min(w / (5.9 * K), h / 2);
+          ox = w / 2 - 19.7 * K * sx;
+          oy = h / 2 + 48.65 * sx;
+          const inks = { dim: css("dim"), red: css("red"), other: css("other") };
+          for (const s of sites) {
+            const behind = reach - Math.hypot(s.x - from.x, s.y - from.y);
+            if (behind < 0 && !lit) continue;
+            const flash = behind >= 0 && reach < FAR ? Math.max(0, 1 - behind / 0.35) : 0;   // brightest as the front passes
+            const small = s.ink === "dim", r = (small ? 1.6 : 2.8) + flash * 2.2;
+            ctx.globalAlpha = small ? 0.55 + 0.45 * flash : 1;
+            ctx.fillStyle = inks[s.ink];
+            ctx.fillRect(ox + s.x * sx - r / 2, oy - s.y * sx - r / 2, r, r);
           }
+          const circle = (s, r, ink) => {
+            ctx.strokeStyle = ink;
+            ctx.beginPath();
+            ctx.arc(ox + s.x * sx, oy - s.y * sx, r, 0, 7);
+            ctx.stroke();
+          };
+          ctx.globalAlpha = 0.5 * (1 - reach / FAR);
+          if (reach < FAR) circle(from, reach * sx, inks.red);
+          ctx.globalAlpha = 1;
+          if (over) circle(over, 7, css("fg"));
+        });
+        const transmit = () => {
+          const id = ++run;
+          play(3000, (t) => { if (id === run) { reach = t * FAR; paint(); } }, () => { if (id === run) lit = true; });
         };
-        setup();
-        replayable(el, (done) => { setup(); play(3200, (t) => drawTo(Math.round(t * t * pts.length)), done); });
-        let rt = 0;
-        window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { setup(); drawTo(pts.length); }, 150); });
+        const read = (e) => {
+          const box = el.getBoundingClientRect(), px = e.clientX - box.left, py = e.clientY - box.top;
+          let best = null, near = 26;
+          for (const s of sites) {
+            if (!s.name) continue;
+            const d = Math.hypot(ox + s.x * sx - px, oy - s.y * sx - py);
+            if (d < near) { near = d; best = s; }
+          }
+          if (best === over) return;
+          over = best;
+          if (over) {
+            say.textContent = over.name;
+            if (over.info) {
+              const i = document.createElement("em");
+              i.textContent = over.info;
+              say.append(i);
+            }
+          } else say.innerHTML = idle;
+          paint();
+        };
+        el.addEventListener("pointermove", read);
+        el.addEventListener("pointerleave", () => { over = null; say.innerHTML = idle; paint(); });
+        el.addEventListener("click", (e) => { read(e); if (over) { lit = true; from = over; transmit(); } });
+        transmit();
       }).catch(() => { /* the legend still says what's there */ });
     },
 
-    // Keysnipe: chat scrolls, a key drops, it's gone in ~300 ms.
-    chat(el) {
-      const users = ["mira_pl", "deadpixel", "kubo07", "lennyx", "sk_gamer", "noxx", "patrik_cs", "zuzi", "hexa", "tomas_rx"];
-      const says = ["gg", "lets goooo", "is the giveaway now?", "first time here", "KEKW", "that clutch tho", "W streamer",
-        "o7", "key when", "lag?", "bro is cooking", "chat is fast today", "pog"];
-      const keyChar = () => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[Math.floor(Math.random() * 32)];
-      const key = () => [0, 1, 2].map(() => Array.from({ length: 5 }, keyChar).join("")).join("-");
-      const pick = (a) => a[Math.floor(Math.random() * a.length)];
-      const log = [];
-      const show = () => { el.innerHTML = log.slice(-7).join("\n"); };
-      const line = () => `<u>${pick(users).padEnd(10)}</u> ${pick(says)}`;
-      if (reduced) {
-        log.push(line(), line(), line(), line(), `<u>${"giveaway".padEnd(10)}</u> <b class="bar">${key()}</b>`, `<i>  ↳ redeemed on steam   ~300 ms ✓</i>`);
-        show();
-        return;
-      }
-      for (let i = 0; i < 6; i++) log.push(line());
-      let n = 0;
-      const next = () => {
-        n++;
-        if (n % 9 === 0) {
-          log.push(`<u>${"giveaway".padEnd(10)}</u> <b class="bar">${key()}</b>`);
-          show();
-          setTimeout(() => { log.push(`<i>  ↳ redeemed on steam   ~300 ms ✓</i>`); show(); setTimeout(next, 2600); }, 300);
-          return;
+    // Keysnipe: its dashboard (src/ui.py) during a masked drop: the streamer hides characters
+    // as ++, posts them one at a time, and it fills them in.
+    snipe(el) {
+      const panel = (n) => el.querySelector(`[data-panel="${n}"]`);
+      const chat = panel("chat"), hits = panel("hits"), split = panel("split"), bar = panel("bar");
+      const abc = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      const any = (a) => a[Math.floor(Math.random() * a.length)];
+      const viewers = [["kubo07", "c"], ["noxx", "m"], ["zuzi", "y"], ["patrik_cs", "b"], ["hexa", "g"], ["lennyx", "w"]];
+      const HOST = ["streamer", "host"];
+      const stats = { msgs: 0, keys: 0, ok: 0 };
+      const row = (box, keep, ...parts) => {
+        const p = document.createElement("p");
+        for (const [text, cls] of parts) {
+          const s = document.createElement("span");
+          s.textContent = text;
+          s.className = cls || "";
+          p.append(s);
         }
-        log.push(line());
-        show();
-        setTimeout(next, 350 + Math.random() * 650);
+        box.append(p);
+        while (box.children.length > keep) box.firstChild.remove();
       };
-      show();
-      next();
+      const only = (box, text, cls) => { box.replaceChildren(); row(box, 2, [text, cls]); };
+      const status = () => { bar.textContent = `msgs ${stats.msgs} │ keys ${stats.keys} │ redeemed ${stats.ok}`; };
+      const says = (who, text, cls) => {
+        const [user, colour] = who || any(viewers);
+        row(chat, 7, [user, colour], [": "], [text, cls]);
+        stats.msgs++;
+        status();
+      };
+      const now = () => `${new Date().toLocaleTimeString("en-GB")} `;
+      const drop = () => {
+        const part = () => Array.from({ length: 5 }, () => any(abc)).join("");
+        const key = `${part()}-${part()}-${part()}`, at = 8;             // two characters of the middle group
+        const masked = `${key.slice(0, at)}++${key.slice(at + 2)}`;
+        const tracking = (n) => only(split, `streamer: ${masked} (${n}/2)`, "y");
+        return [
+          [900, () => says(null, any(["did i miss the key", "is he still giving keys", "just got here"]))],
+          [1300, () => says(HOST, "ok last one")],
+          [700, () => says(null, any(["pls", "my turn", "let me get this one"]))],
+          [1500, () => { says(HOST, masked, "mask"); tracking(0); }],
+          [600, () => says(null, any(["++ ???", "bro", "what are the plusses"]))],
+          [500, () => says(null, any(["thats evil", "good luck bots", "lol"]))],
+          [1700, () => { says(HOST, key[at]); tracking(1); }],
+          [1500, () => {
+            says(HOST, key[at + 1]);
+            tracking(2);
+            stats.keys++;
+            hits.replaceChildren();
+            row(hits, 2, [now(), "dim"], [`[ASSEMBLED] ${key}`, "c"]);
+            status();
+          }],
+          [300, () => {
+            stats.ok++;
+            row(hits, 2, [now(), "dim"], [`REDEEMED ${key}`, "g"]);
+            only(split, "no masked templates", "dim");
+            status();
+          }],
+          [1200, () => says(null, any(["already used??", "it says claimed", "gone"]))],
+          [700, () => says(null, any(["how", "that was 1 second", "who"]))],
+          [1600, () => says(HOST, any(["well that was fast", "ok who was that", "every time"]))],
+          [4200, () => says(null, any(["next one pls", "one more", "rip"]))],
+        ];
+      };
+      chat.replaceChildren();
+      only(split, "no masked templates", "dim");
+      only(hits, "no keys yet", "dim");
+      let script = drop(), wait = 0;
+      for (const text of ["evening", "what game is this"]) says(null, text);
+      if (reduced) { for (const [, act] of script.slice(0, 9)) act(); return; }
+      whileSeen(el, (ms) => {
+        wait += ms;
+        if (wait < script[0][0]) return;
+        wait = 0;
+        script.shift()[1]();
+        if (!script.length) script = drop();
+      });
     },
   };
 
-  if ("IntersectionObserver" in window) {
+  const cards = [...document.querySelectorAll(".card")];
+  const reveal = (card) => {
+    if (card.classList.contains("in")) return;
+    card.classList.add("in");
+    for (const v of card.querySelectorAll("[data-viz]")) VIZ[v.dataset.viz](v);
+  };
+
+  // ---- Tune into my work: every card is a station; near it the static dissolves into the card ----
+  const tuner = document.getElementById("tuner"), stage = document.getElementById("stage");
+  if (tuner && stage && "IntersectionObserver" in window) {
     document.documentElement.classList.add("js");
-    const io = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        e.target.classList.add("in");
-        io.unobserve(e.target);
-        for (const v of e.target.querySelectorAll("[data-viz]")) VIZ[v.dataset.viz](v);
+    const dial = document.getElementById("dial"), all = document.getElementById("show-all");
+    const freq = document.getElementById("freq");
+    const LO = +dial.min, HI = +dial.max;
+    // the scale, with the stations' names printed on it like on an old set
+    const print = (tag, f, text, cls) => {
+      const el = document.createElement(tag);
+      el.style.left = `${(f - LO) / (HI - LO) * 100}%`;
+      el.textContent = text;
+      el.className = cls;
+      dial.before(el);
+      return el;
+    };
+    for (let f = LO; f <= HI; f += 0.5) {
+      print("i", f, "", f % 2 ? "" : "long");
+      if (f % 2 === 0) print("span", f, f, "");
+    }
+    const stations = cards.map((card, i) => {
+      const at = [89.4, 92.8, 96.1, 99.7, 103.2, 106.6][i], name = card.querySelector("h3").textContent;
+      const label = print("button", at, name.split(" ")[0], "");
+      label.type = "button";
+      label.addEventListener("click", () => glide(at, 900));
+      return { card, name, at, label };
+    });
+
+    const snow = document.createElement("canvas");
+    snow.className = "snow";
+    snow.setAttribute("aria-hidden", "true");
+    stage.append(snow);
+    const sctx = snow.getContext("2d");
+    let signal = 0, onScreen = false, sweep = 0;
+
+    // A character cell shows static until the signal beats its own threshold, so the card
+    // comes through cell by cell.
+    const drawSnow = () => {
+      const w = stage.clientWidth, h = stage.clientHeight, dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (snow.width !== Math.round(w * dpr) || snow.height !== Math.round(h * dpr)) {
+        snow.width = Math.round(w * dpr);
+        snow.height = Math.round(h * dpr);
       }
+      sctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      sctx.clearRect(0, 0, w, h);
+      if (signal >= 1) return;
+      const css = getComputedStyle(stage), CW = 7, CH = 14;
+      const bg = css.getPropertyValue("--bg"), inks = ["--faint", "--faint", "--muted", "--dim"].map((v) => css.getPropertyValue(v));
+      sctx.font = `11.7px ${css.getPropertyValue("--mono")}`;
+      sctx.textBaseline = "middle";
+      for (let y = 0; y < h / CH; y++) {
+        for (let x = 0; x < w / CW; x++) {
+          const own = Math.abs(Math.sin(x * 127.1 + y * 311.7) * 43758.5453) % 1;
+          if (own * 0.75 + Math.random() * 0.25 < signal) continue;
+          sctx.fillStyle = bg;
+          sctx.fillRect(x * CW, y * CH, CW + 0.5, CH + 0.5);
+          const r = Math.random();
+          if (r < 0.3) continue;
+          sctx.fillStyle = inks[Math.floor(Math.random() * 4)];
+          sctx.fillText(r < 0.7 ? "░" : r < 0.9 ? "▒" : "▓", x * CW, y * CH + CH / 2);
+        }
+      }
+    };
+    let last = 0, humming = false;
+    const hum = (now) => {
+      if (!onScreen || signal >= 1 || reduced || !stage.classList.contains("tuned")) { humming = false; return; }
+      if (now - last > 80) { last = now; drawSnow(); }
+      requestAnimationFrame(hum);
+    };
+
+    const tune = (f) => {
+      const near = stations.reduce((a, b) => (Math.abs(b.at - f) < Math.abs(a.at - f) ? b : a));
+      signal = Math.min(1, Math.max(0, (1.3 - Math.abs(near.at - f)) / 1.1));
+      const locked = signal >= 1;
+      for (const { card, label } of stations) {
+        label.classList.toggle("on", locked && card === near.card);
+        card.classList.toggle("on", card === near.card);
+        card.inert = card !== near.card || signal < 0.6;   // nothing hidden can be clicked or tabbed to
+      }
+      dial.value = f;
+      freq.textContent = `${f.toFixed(1)} MHz`;
+      dial.setAttribute("aria-valuetext", `${f.toFixed(1)} MHz, ${locked ? near.name : "static"}`);
+      if (locked) reveal(near.card);
+      drawSnow();
+      if (!humming) { humming = true; requestAnimationFrame(hum); }
+    };
+    // glide the needle to a station; touching the dial cancels it
+    const glide = (to, ms) => {
+      const from = +dial.value, id = ++sweep;
+      play(ms, (t) => { if (id === sweep) tune(from + (to - from) * t * t * (3 - 2 * t)); });
+    };
+    dial.addEventListener("input", () => { sweep++; tune(+dial.value); });
+    const cardsIn = new IntersectionObserver((entries) => {
+      for (const e of entries) if (e.isIntersecting) { reveal(e.target); cardsIn.unobserve(e.target); }
     }, { threshold: 0.2 });
-    for (const card of document.querySelectorAll(".card")) io.observe(card);
+    all.addEventListener("click", () => {
+      const tuned = stage.classList.toggle("tuned");
+      tuner.hidden = freq.hidden = !tuned;
+      all.textContent = tuned ? "see all of it at once" : "back to the radio";
+      sweep++;
+      if (tuned) { cardsIn.disconnect(); tune(+dial.value); } else {
+        for (const { card } of stations) { card.inert = false; cardsIn.observe(card); }
+      }
+    });
+    window.addEventListener("resize", () => { if (stage.classList.contains("tuned")) drawSnow(); });
+    window.addEventListener("themechange", drawSnow);
+
+    tuner.hidden = all.hidden = false;
+    stage.classList.add("tuned");
+    tune(LO);
+    let greeted = false;
+    new IntersectionObserver(([e]) => {
+      onScreen = e.isIntersecting;
+      if (!onScreen) return;
+      if (!greeted) { greeted = true; if (!sweep) glide(stations[0].at, 2200); }   // find the first station for them
+      if (!humming) { humming = true; requestAnimationFrame(hum); }
+    }, { threshold: 0.15 }).observe(stage);
   }
 
   // ---- copy buttons ----
