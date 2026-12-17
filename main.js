@@ -211,6 +211,7 @@
       const mask = `linear-gradient(to bottom, #000 ${fadeFrom}px, transparent ${H}px)`;
       sky.style.webkitMaskImage = mask;
       sky.style.maskImage = mask;
+      sky.style.opacity = sky.style.visibility = "";           // by day it is hidden; the others must not copy that
       glow.style.cssText = sky.style.cssText;
       glow.width = sky.width;
       glow.height = sky.height;
