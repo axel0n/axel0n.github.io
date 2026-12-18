@@ -251,10 +251,12 @@
 
       // The hills: rolling ridges of cells, each with a lit top edge and some grain.
       const ridge = (lift, amp, seed, rgb, rim, bump, depth) => {
+        const tops = [];
         for (let gx = 0; gx < GW; gx++) {
           const u = gx * cw / (mobile ? 90 : 210), near = (gx - ox - towerX) * cw / (mobile ? 70 : 170);
           const top = Math.round(groundRow - lift - bump * Math.exp(-near * near)
             + amp * (Math.sin(u * 1.1 + seed) + 0.5 * Math.sin(u * 2.7 + seed * 2)) + hash(gx, seed) * 0.9);
+          tops.push(top);
           const end = Math.min(GH, top + depth);
           for (let gy = top; gy < end; gy++) {
             const c = gy === top ? rim : rgb, k = 0.9 + hash(gx, gy + seed) * 0.2;
@@ -262,6 +264,7 @@
             ctx.fillRect(gx * cw, gy * lh, cw + 0.5, lh + 0.5);
           }
         }
+        if (seed > 1) plant(ctx, tops, seed, seed > 4 ? 2.8 : 1.5, cw, lh, day, (x) => Math.abs(x - ox - towerX) < 48);
       };
 
       // 2. Extra stars outside the art, mostly faint.
@@ -279,8 +282,8 @@
       }
 
       // The far hills stand behind the tower, the near one covers its feet (see below).
-      ridge(15, 7, 1, day ? [222, 122, 132] : [24, 36, 62], day ? [255, 176, 140] : [34, 50, 78], 0, 70);
-      ridge(6, 5.5, 4, day ? [168, 84, 122] : [17, 30, 46], day ? [244, 140, 128] : [28, 48, 62], 0, 70);
+      ridge(15, 7, 1, ...hill(0, day), 0, 70);
+      ridge(6, 5.5, 4, ...hill(1, day), 0, 70);
 
       // 3. The art's own characters (not its sky), dissolving into the sky near its edges.
       const lights = [];
@@ -330,7 +333,7 @@
       }
 
       ctx.globalAlpha = 1;
-      ridge(0, 4, 9, day ? [112, 58, 98] : [13, 25, 30], day ? [236, 128, 112] : [34, 62, 58], 5, GH);
+      ridge(0, 4, 9, ...hill(2, day), 5, GH);
 
       // 4. Blank cells are the brightest spots in the photo: the aviation lights.
       // The sky gets them as dark unlit bulbs; the overlay flashes them red (see pulse).
@@ -352,6 +355,121 @@
     const mix = (a, b, t) => a.map((v, j) => v + (b[j] - v) * t);
     const ramp = (a, b) => smooth((daylight - a) / (b - a));   // 0 to 1 while daylight goes a to b
     const show = (c, o) => { c.style.opacity = o; c.style.visibility = o > 0 ? "visible" : "hidden"; };
+    // ---- Seasons: the hills' colours, the trees on them and what is in the air ----
+    const season = ["winter", "spring", "summer", "fall"][Math.floor((new Date().getMonth() + 1) % 12 / 3)];
+    // per season the far, middle and near hill as [ground, lit edge], at night and at sunrise
+    const HILLS = {
+      winter: {
+        night: [[[38, 52, 84], [70, 88, 124]], [[48, 64, 94], [92, 112, 146]], [[60, 78, 108], [122, 144, 176]]],
+        pink: [[[222, 158, 178], [255, 214, 196]], [[186, 128, 168], [255, 196, 188]], [[142, 106, 158], [244, 178, 186]]],
+      },
+      spring: {
+        night: [[[24, 36, 62], [34, 50, 78]], [[18, 34, 46], [32, 56, 62]], [[15, 30, 28], [42, 74, 56]]],
+        pink: [[[222, 122, 142], [255, 180, 150]], [[172, 92, 124], [248, 150, 136]], [[118, 70, 98], [238, 144, 120]]],
+      },
+      summer: {
+        night: [[[24, 36, 62], [34, 50, 78]], [[17, 30, 46], [28, 48, 62]], [[13, 25, 30], [34, 62, 58]]],
+        pink: [[[222, 122, 132], [255, 176, 140]], [[168, 84, 122], [244, 140, 128]], [[112, 58, 98], [236, 128, 112]]],
+      },
+      fall: {
+        night: [[[28, 34, 58], [44, 50, 74]], [[30, 30, 42], [58, 50, 54]], [[28, 23, 25], [78, 54, 42]]],
+        pink: [[[214, 116, 112], [255, 176, 124]], [[172, 82, 80], [250, 144, 100]], [[112, 54, 62], [238, 130, 82]]],
+      },
+    };
+    const hill = (n, day) => HILLS[season][day ? "pink" : "night"][n];
+    // a daytime colour as it looks in each light
+    const inLight = (c, day) => (day ? [c[0] * 0.62 + 62, c[1] * 0.45 + 22, c[2] * 0.5 + 52] : [c[0] * 0.2 + 6, c[1] * 0.22 + 12, c[2] * 0.25 + 24]);
+    const CROWNS = {
+      spring: [[246, 178, 204], [252, 206, 222], [132, 186, 92]],
+      summer: [[58, 112, 52], [74, 130, 58], [48, 98, 54]],
+      fall: [[214, 112, 40], [186, 62, 38], [230, 164, 52]],
+    };
+    // trees along a ridge, `size` 1 for the near hill; `clear` says where the tower needs room
+    const plant = (ctx, tops, seed, size, cw, lh, day, clear) => {
+      const cell = (x, y, c, k = 1) => {
+        const s = 0.88 + hash(x + 31, y + seed) * 0.24;
+        ctx.fillStyle = `rgb(${inLight(c, day).map((v) => Math.min(255, v * s * k) | 0).join(",")})`;
+        ctx.fillRect(x * cw, y * lh, cw + 0.5, lh + 0.5);
+      };
+      const step = Math.round(8 * size);
+      for (let gx = step; gx < tops.length - step; gx += step) {
+        const pick = hash(gx, seed * 7 + 3), grove = Math.sin(gx * 0.021 + seed * 1.7) * 0.5 + 0.5;
+        if (pick > 0.2 + grove * 0.5) continue;
+        const x = gx + Math.round((hash(gx, seed + 50) - 0.5) * step * 0.9);
+        if (clear(x)) continue;
+        const foot = tops[x] + 1 + Math.round(hash(gx, seed + 60) * 4);
+        const tall = Math.round((6 + hash(gx, seed + 70) * 4) * size);
+        if (hash(gx, seed + 80) < 0.38) {                      // a fir, with snow on its boughs in winter
+          for (let r = 0; r <= tall; r++) {
+            const half = Math.round(((r % 3) * 0.8 + r * 0.75) * 0.92);
+            for (let i = -half; i <= half; i++) cell(x + i, foot - 1 - tall + r, season === "winter" && (r % 3 === 0 || r < 2) ? [232, 240, 248] : [44, 88, 66]);
+          }
+          for (let i = 0; i < size; i++) cell(x + i, foot, [84, 62, 48]);
+          continue;
+        }
+        const bark = [92, 68, 54];
+        const thick = Math.max(1, Math.round(size));
+        for (let r = 0; r < tall * (season === "winter" ? 0.8 : 0.5); r++) {
+          for (let i = 0; i < (r > tall * 0.45 ? 1 : thick); i++) cell(x + i, foot - r, bark);
+        }
+        if (season === "winter") {                             // bare branches
+          // boughs, alternating sides, each forking once
+          for (let n = 0; n < 2 + size * 1.6; n++) {
+            const side = n % 2 ? 1 : -1, from = foot - Math.round(tall * (0.36 + n * 0.1)), long = Math.round(tall * (0.5 - n * 0.06));
+            for (let b = 1; b <= long; b++) {
+              cell(x + side * b, from - Math.floor(b * 0.6), bark);
+              if (b > long * 0.5) cell(x + side * Math.round(long * 0.5 + (b - long * 0.5) * 0.4), from - Math.floor(b * 0.95), bark);
+            }
+          }
+          continue;
+        }
+        const tones = CROWNS[season], tone = tones[Math.floor(hash(gx, seed + 90) * tones.length)];
+        const rx = tall * 0.8, ry = tall * 0.42, cy = foot - tall * 0.72;
+        for (let y = Math.floor(cy - ry); y <= cy + ry; y++) {
+          for (let i = -Math.ceil(rx); i <= rx; i++) {
+            const d = (i / rx) ** 2 + ((y - cy) / ry) ** 2 + (hash(x + i, y) - 0.5) * 0.35;
+            // clumps of leaves, lit from the upper left
+            const clump = noise((x + i) * 0.3, y * 0.6 + seed) - 0.5;
+            if (d < 1) cell(x + i, y, tone, 1.04 - ((y - cy) / ry) * 0.16 - (i / rx) * 0.1 + clump * 0.34);
+          }
+        }
+      }
+    };
+    // what is in the air; every speck's place follows from the time alone
+    const AIR = { winter: 60, spring: 34, summer: 40, fall: 34 };
+    const LEAVES = [[222, 120, 40], [190, 62, 36], [234, 172, 60]];
+    const drawAir = (now) => {
+      const t = now / 1000, W = litW, floor = (geo.horizon + window.innerHeight) / 2;
+      gctx.shadowBlur = 0;
+      for (let i = 0; i < AIR[season] * Math.min(1, W / 1400); i++) {
+        const a = hash(i, 11), b = hash(i, 23), c = hash(i, 37), size = litCw * (1 + c * 1.1);
+        if (season === "summer") {                             // fireflies, once it is dark
+          const dark = 1 - ramp(0.05, 0.35), glow = Math.max(0, Math.sin(t * (0.7 + c) + i * 2.4)) ** 3;
+          if (dark * glow < 0.03) continue;
+          const x = a * W + Math.sin(t * 0.21 + i) * 46, y = geo.horizon + (b - 0.45) * window.innerHeight * 0.2 + Math.sin(t * 0.33 + i * 3) * 20;
+          gctx.globalAlpha = dark * glow;
+          gctx.shadowColor = "#d8ff6a";
+          gctx.shadowBlur = litCw * 4;
+          gctx.fillStyle = "#eaff9a";
+          gctx.fillRect(x, y, litCw, litCw);
+          continue;
+        }
+        const speed = 20 + c * 22;
+        const fallen = b * floor + t * speed, y = fallen % floor;
+        const x = (((a * W + t * 14 * (0.5 + b) + Math.sin(t * (0.5 + c * 0.7) + i) * 34) % W) + W) % W;
+        const tone = season === "winter" ? [238, 244, 252] : season === "spring" ? [255, 196, 216] : LEAVES[i % 3];
+        const bright = 0.5 + 0.5 * ramp(0, 0.6);
+        gctx.globalAlpha = Math.min(1, y / 60, (floor - y) / 60) * 0.9;
+        gctx.fillStyle = `rgb(${tone.map((v) => v * bright | 0).join(",")})`;
+        if (season === "winter") { gctx.fillRect(x, y, size, size); continue; }
+        // petals and leaves turn as they come down
+        const turn = 0.35 + 0.65 * Math.abs(Math.sin(t * (1.2 + c) + i));
+        gctx.fillRect(x, y, size * 2, size * 1.5 * turn);
+      }
+      gctx.globalAlpha = 1;
+      gctx.shadowBlur = 0;
+    };
+
     const paintLight = () => {
       const { W, H, mobile, horizon, gx0, gy0, sunX, sunY, sunR, cw, lh } = geo;
       const early = ramp(0, 0.45), late = ramp(0.4, 1), up = ramp(0.08, 0.96);
@@ -511,6 +629,7 @@
           gctx.globalCompositeOperation = "source-over";
         }
 
+        if (!still) drawAir(now);
         if (k > 0.002) {
           gctx.font = `${litFs}px "JetBrains Mono", ui-monospace, monospace`;
           gctx.globalAlpha = k;
